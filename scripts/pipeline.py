@@ -50,7 +50,7 @@ ALERT = ROOT / "deploy" / "pipeline_alert.py"
 # Each stage keeps its own memory limit, as it had as its own unit: one cap on the
 # whole pipeline would have to be the largest stage's and would loosen the others.
 STAGES = {
-    "ingest":      ([PY, "-m", "scripts.ingest_cli", "all"], True, 0, 6 * 3600, {0: "ok"}, "650M"),
+    "ingest":      ([PY, "-m", "scripts.ingest_cli", "all"], True, 0, 6 * 3600, {0: "ok"}, "1200M"),
     "subregistry": ([PY, "-m", "app.subregistry", "build"], False, DAILY_S, 3600, {0: "ok"}, "800M"),
     "evalgate":    ([PY, "-P", "-m", "scripts.evalgate"], False, DAILY_S, 3600,
                     {0: "ok", 1: "regression", 3: "instrument"}, "1536M"),
