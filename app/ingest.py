@@ -350,6 +350,19 @@ def index_manifest(conn, dom: str, data: dict, hit_path: str | None,
     return got
 
 
+async def _live_proxies(proxies: list[str]) -> list[str]:
+    """The proxies that can fetch a known page right now."""
+    async def ok(p: str) -> bool:
+        try:
+            async with httpx.AsyncClient(proxy=p, timeout=15, headers=HEADERS) as c:
+                r = await c.get("https://example.com/")
+            return r.status_code < 500
+        except Exception:
+            return False
+    alive = await asyncio.gather(*(ok(p) for p in proxies))
+    return [p for p, a in zip(proxies, alive) if a]
+
+
 async def crawl_domains(conn, domains: list[str], concurrency: int | None = None,
                         skip_seen_hours: int = 168, max_seconds: float | None = None) -> dict:
     """Fetch the well-known paths across a domain list.
@@ -376,6 +389,18 @@ async def crawl_domains(conn, domains: list[str], concurrency: int | None = None
     todo = [d for d in (x.strip().lower() for x in domains) if d and d not in already]
 
     proxies = config.CRAWL_PROXIES or [None]
+    if config.CRAWL_PROXIES:
+        # A dead proxy makes every fetch fail, and a failed fetch is recorded as
+        # "none" (no manifest), so the crawl would mark every domain it touches as
+        # empty. From late November to early December that happened 375,997 times
+        # through rotated-out proxies. Test each one first; with none alive, crawl
+        # nothing and record nothing.
+        proxies = await _live_proxies(config.CRAWL_PROXIES)
+        if not proxies:
+            print("    no crawl proxy answered; nothing crawled, nothing recorded", flush=True)
+            return {"considered": len(domains), "crawled": 0, "skipped_recent": 0,
+                    "publishers_found": 0, "entries": 0, "stopped_early": True,
+                    "error": "no_live_proxy"}
     pool = itertools.cycle(proxies)
     sem = asyncio.Semaphore(conc)
     found = entries = checked = 0
