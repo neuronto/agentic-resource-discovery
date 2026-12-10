@@ -236,8 +236,12 @@ def _write(key: str, html_: str) -> None:
         # Drop only the older copies of the page just written: the rest are still
         # serving as the fallback for pages this build has not rebuilt yet.
         bare = key.split(":", 1)[1] if ":" in key else key
-        c.execute("DELETE FROM pages WHERE key LIKE ? AND key != ? AND key != '__warmlock__'",
-                  ("%:" + bare, key))
+        # By exact key per known stamp (2026-12-10): the LIKE '%:page' this replaced
+        # cannot use the key index and read the whole cache on every page write.
+        olds = [f"{st}:{bare}" for (st,) in c.execute(
+            "SELECT stamp FROM stamps WHERE stamp != ?", (stamp(),)).fetchall()]
+        if olds:
+            c.executemany("DELETE FROM pages WHERE key=?", [(k,) for k in olds])
         c.commit()
     except Exception:
         pass
