@@ -57,6 +57,10 @@ CREATE INDEX IF NOT EXISTS idx_entries_live      ON entries(live);
 CREATE INDEX IF NOT EXISTS idx_entries_updated   ON entries(updated_at);
 CREATE INDEX IF NOT EXISTS idx_entries_display_name ON entries(display_name);  -- /agents orders by these: without them every page was a 500 MB temp sort (2026-12-10)
 CREATE INDEX IF NOT EXISTS idx_entries_first_seen ON entries(first_seen);
+-- 2026-12-10: the free-listing gate (commercial/listing.already_listed) looked up
+-- url and owner_domain on every submission; without these it scanned entries.
+CREATE INDEX IF NOT EXISTS idx_entries_url ON entries(url);
+CREATE INDEX IF NOT EXISTS idx_entries_owner_domain ON entries(owner_domain);
 
 -- Separate columns so rank.py can weight them independently. An entry is found
 -- through its representative queries far more often than through its name, and
@@ -856,7 +860,9 @@ def replace_tools(conn: sqlite3.Connection, entry_key: str,
     old = [r["id"] for r in conn.execute(
         "SELECT id FROM tools WHERE entry_key=?", (entry_key,))]
     if old:
-        conn.executemany("DELETE FROM tools_fts WHERE tool_id=?", [(i,) for i in old])
+        # rowid == tool_id since 2026-12-10 (scripts/migrate_tools_fts_rowid.py): a delete
+        # by the UNINDEXED tool_id column read the whole 96k-row FTS table once per tool.
+        conn.executemany("DELETE FROM tools_fts WHERE rowid=?", [(i,) for i in old])
     conn.execute("DELETE FROM tools WHERE entry_key=?", (entry_key,))
     n = 0
     for t in tools:
@@ -872,9 +878,9 @@ def replace_tools(conn: sqlite3.Connection, entry_key: str,
              _s(t.get("description")),
              json.dumps(schema, ensure_ascii=False)[:_SCHEMA_MAX] if schema else None, now))
         if cur.rowcount:
-            conn.execute("""INSERT INTO tools_fts(tool_id,entry_key,name,title,description)
-                            VALUES(?,?,?,?,?)""",
-                         (cur.lastrowid, entry_key, name[:200],
+            conn.execute("""INSERT INTO tools_fts(rowid,tool_id,entry_key,name,title,description)
+                            VALUES(?,?,?,?,?,?)""",
+                         (cur.lastrowid, cur.lastrowid, entry_key, name[:200],
                           _s(t.get("title")) or "", _s(t.get("description")) or ""))
             n += 1
     _reindex(conn, entry_key)
