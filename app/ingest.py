@@ -405,6 +405,28 @@ async def crawl_domains(conn, domains: list[str], concurrency: int | None = None
     sem = asyncio.Semaphore(conc)
     found = entries = checked = 0
     pending: list[tuple] = []
+    net_dead = False
+
+    async def guarded_flush():
+        # 2026-12-09: the box lost its network mid-run, after the proxy check at
+        # the start had passed, and 807 domains were recorded as "none". A block
+        # of results with nothing found is normal at our hit rate only rarely, so
+        # before writing one, ask the proxies again; if none answers, drop the
+        # block and stop: an outage is not a finding.
+        nonlocal net_dead
+        if net_dead:
+            pending.clear()
+            return
+        if not pending:
+            return
+        block = list(pending)
+        pending.clear()
+        if not any(p[2] == "found" for p in block) and not await _live_proxies(proxies):
+            net_dead = True
+            print(f"    network check failed; {len(block)} results discarded, crawl stopped", flush=True)
+            return
+        if not _flush(conn, block):
+            pending.extend(block)  # _flush keeps a batch it could not write; so do we
 
     clients = [httpx.AsyncClient(headers=HEADERS, timeout=config.CRAWL_TIMEOUT_S,
                                  follow_redirects=True, proxy=p,
@@ -428,7 +450,7 @@ async def crawl_domains(conn, domains: list[str], concurrency: int | None = None
         # known three lines up the whole time.
         pending.append((dom, int(time.time()), "found" if got else "none", got, hit_path))
         if len(pending) >= 400:
-            _flush(conn, pending)
+            await guarded_flush()
 
     stopped = False
     t_end = time.monotonic() + max_seconds if max_seconds else None
@@ -445,7 +467,10 @@ async def crawl_domains(conn, domains: list[str], concurrency: int | None = None
             batch = todo[i:i + CH]
             await asyncio.gather(*(one(d, clients[j % len(clients)])
                                    for j, d in enumerate(batch)))
-            _flush(conn, pending)
+            await guarded_flush()
+            if net_dead:
+                stopped = True
+                break
             print(f"    crawled {min(i+CH, len(todo))}/{len(todo)}  publishers={found}  entries={entries}",
                   flush=True)
     finally:
@@ -453,4 +478,5 @@ async def crawl_domains(conn, domains: list[str], concurrency: int | None = None
             await c_.aclose()
     return {"considered": len(domains), "crawled": checked,
             "skipped_recent": len(domains) - len(todo),
-            "publishers_found": found, "entries": entries, "stopped_early": stopped}
+            "publishers_found": found, "entries": entries, "stopped_early": stopped,
+            **({"error": "network_lost"} if net_dead else {})}

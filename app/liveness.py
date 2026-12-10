@@ -20,6 +20,21 @@ import httpx
 from . import config, payments, store
 
 
+_ANCHORS = ("https://example.com/", "https://www.cloudflare.com/cdn-cgi/trace", "https://www.google.com/generate_204")
+
+
+async def _network_ok() -> bool:
+    """True when at least one well-known site answers, i.e. this box can reach the internet."""
+    async def one(u: str) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=10) as c:
+                r = await c.get(u)
+            return r.status_code < 500
+        except Exception:
+            return False
+    return any(await asyncio.gather(*(one(u) for u in _ANCHORS)))
+
+
 async def _probe(client: httpx.AsyncClient, url: str
                  ) -> tuple[bool, int | None, int, dict | None]:
     """One endpoint, under a hard deadline.
@@ -69,6 +84,15 @@ async def sweep(conn, limit: int = 400, only_stale: bool = True,
     if not rows:
         return {"probed": 0, "alive": 0, "dead": 0}
 
+    # 2026-12-09: the box lost its network for 23 hours and every sweep in that
+    # time recorded its 800 endpoints as dead (17,096 false transitions, undone by
+    # hand). A probe that cannot reach anything has not learned anything about the
+    # endpoint, so check that the network works before the sweep and again before
+    # writing any chunk in which nothing answered.
+    if not await _network_ok():
+        print("    liveness: network check failed; nothing probed, nothing recorded", flush=True)
+        return {"probed": 0, "alive": 0, "dead": 0, "error": "no_network"}
+
     # Same shape as the embed loop, and the same trap: read, network, write.
     # Ending the read transaction here means the writes below open a fresh one
     # and get the busy handler, instead of an instant BUSY on a stale snapshot.
@@ -107,6 +131,10 @@ async def sweep(conn, limit: int = 400, only_stale: bool = True,
             # to stay open until the last one returned, holding the lock for the
             # length of the whole sweep and refusing anyone trying to submit
             # during it.
+            if found and not any(f[1] for f in found) and not await _network_ok():
+                print("    liveness: nothing answered and the network check failed; "
+                      "chunk discarded, sweep stopped", flush=True)
+                return {"probed": probed, "alive": alive, "dead": dead, "error": "no_network"}
             for key, ok, status, ms, pay in found:
                 store.mark_liveness(conn, key, ok, status, ms)
                 if pay:
