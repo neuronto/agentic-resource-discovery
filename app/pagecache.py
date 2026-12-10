@@ -277,7 +277,16 @@ def _generation() -> float:
     return _gen["t"]
 
 
+SCHEDULED_TTL = 21600
+
+
 def _fresh(got, ttl: int) -> bool:
+    # Pages on a 6 h schedule ignore the generation bump of invalidate(): every
+    # submission used to make all 26 category pages and /tools rebuild, and each
+    # rebuild reads the whole tools table (369k rows). Their data changes when the
+    # index pipeline runs, every 6 h, so the schedule is the honest freshness.
+    if ttl >= SCHEDULED_TTL:
+        return time.time() - got[0] < ttl
     return got[0] > _generation() and time.time() - got[0] < ttl
 
 
