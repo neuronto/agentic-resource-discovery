@@ -55,6 +55,8 @@ CREATE INDEX IF NOT EXISTS idx_entries_family    ON entries(type_family);
 CREATE INDEX IF NOT EXISTS idx_entries_publisher ON entries(publisher);
 CREATE INDEX IF NOT EXISTS idx_entries_live      ON entries(live);
 CREATE INDEX IF NOT EXISTS idx_entries_updated   ON entries(updated_at);
+CREATE INDEX IF NOT EXISTS idx_entries_display_name ON entries(display_name);  -- /agents orders by these: without them every page was a 500 MB temp sort (2026-12-10)
+CREATE INDEX IF NOT EXISTS idx_entries_first_seen ON entries(first_seen);
 
 -- Separate columns so rank.py can weight them independently. An entry is found
 -- through its representative queries far more often than through its name, and

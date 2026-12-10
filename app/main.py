@@ -197,7 +197,7 @@ def _warm_all() -> None:
         # The category map first: every category page and the sitemap read it,
         # and it is the single most expensive thing the request path can touch.
         try:
-            if pagecache.warm_value("published-map", 1800,
+            if pagecache.warm_value("published-map", directory.CATEGORY_TTL,
                                  lambda: directory._compute_published(db())):
                 built += 1
                 directory.published(db(), refresh=False)
@@ -1098,7 +1098,10 @@ def robots():
     social = ["Twitterbot", "facebookexternalhit", "Redditbot", "LinkedInBot",
               "Slackbot", "Slackbot-LinkExpanding", "Discordbot", "TelegramBot",
               "WhatsApp", "Applebot"]
-    lines = ["User-agent: *", "Allow: /", ""]
+    # /monitoring and /checkout take ?domain=, so every one of the ~180k indexed
+    # hosts is a distinct crawlable URL rendering a dynamic page. Crawlers walked
+    # all of them (2026-11-01, -02, -06); the pages are offers, not content.
+    lines = ["User-agent: *", "Allow: /", "Disallow: /monitoring", "Disallow: /checkout", ""]
     for ua in social:
         lines += [f"User-agent: {ua}", "Allow: /", ""]
     if any(getattr(r, "path", None) == "/sitemap.xml" for r in app.router.routes):

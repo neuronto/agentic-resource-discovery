@@ -106,6 +106,11 @@ B = config.PUBLIC_BASE
 # should not exist.
 MIN_TOOLS = 60
 _published: dict[str, int] | None = None
+# 2026-12-10: the category scan reads every tool row (369k). It ran on a 30 min TTL,
+# separately for "published-map" and "category-stats", in every worker, and kept
+# evicting the database from the page cache. One scan now refreshes
+# both, every 6 h (the index itself is rebuilt every 6 h).
+CATEGORY_TTL = 21600
 
 
 def _compute_published(conn: sqlite3.Connection) -> dict[str, int]:
@@ -113,7 +118,16 @@ def _compute_published(conn: sqlite3.Connection) -> dict[str, int]:
     # pages too, so the index and each category page quote the same numbers.
     stats = _category_scan(conn)
     pagecache._write("category-stats", json.dumps(stats))
-    return {slug: s["tools"] for slug, s in stats.items() if s["tools"] >= MIN_TOOLS}
+    got = {slug: s["tools"] for slug, s in stats.items() if s["tools"] >= MIN_TOOLS}
+    pagecache._write("published-map", json.dumps(got))
+    return got
+
+
+def _scan_both(conn: sqlite3.Connection) -> dict[str, dict]:
+    """category-stats rebuilt through the same single scan that refreshes published-map."""
+    _compute_published(conn)
+    got = pagecache._read("category-stats")
+    return json.loads(got[1]) if got else _category_scan(conn)
 
 
 def published(conn: sqlite3.Connection, refresh: bool = False) -> dict[str, int]:
@@ -138,7 +152,7 @@ def published(conn: sqlite3.Connection, refresh: bool = False) -> dict[str, int]
         _published = got
         return got
     _published = {k: int(v) for k, v in
-                  pagecache.cached_value("published-map", 1800,
+                  pagecache.cached_value("published-map", CATEGORY_TTL,
                                       lambda: _compute_published(conn)).items()}
     return _published
 
@@ -277,7 +291,7 @@ def _category_scan(conn: sqlite3.Connection) -> dict[str, dict]:
 def category_stats(conn: sqlite3.Connection, slug: str) -> dict:
     """Counts over tools that actually qualify, served from the one-pass map."""
     try:
-        stats = pagecache.cached_value("category-stats", 1800, lambda: _category_scan(conn))
+        stats = pagecache.cached_value("category-stats", CATEGORY_TTL, lambda: _scan_both(conn))
         got = stats.get(slug) if isinstance(stats, dict) else None
         if got is not None:
             return got

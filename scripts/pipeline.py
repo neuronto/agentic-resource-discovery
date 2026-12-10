@@ -56,12 +56,13 @@ STAGES = {
                     {0: "ok", 1: "regression", 3: "instrument"}, "1536M"),
 }
 SYSTEMD_RUN = "/usr/bin/systemd-run"
+SLICE = os.getenv("NEURONTO_PIPELINE_SLICE", "")  # optional systemd slice for every stage
 
 
 def _scoped(cmd: list[str], mem: str) -> list[str]:
     """Run a stage in its own transient scope with its memory limit, when we can."""
     if os.geteuid() == 0 and os.path.exists(SYSTEMD_RUN) and os.getenv("NEURONTO_PIPELINE_SCOPES", "1") == "1":
-        return [SYSTEMD_RUN, "--scope", "--quiet", "--collect", "-p", f"MemoryMax={mem}", "--"] + cmd
+        return [SYSTEMD_RUN, "--scope", "--quiet", "--collect", *([f"--slice={SLICE}"] if SLICE else []), "-p", f"MemoryMax={mem}", "--"] + cmd
     return cmd
 
 
