@@ -424,6 +424,10 @@ def _migrate_private(conn: sqlite3.Connection) -> int:
     cols = [r["name"] for r in conn.execute("PRAGMA table_info(entries)")]
     if "visibility" not in cols:
         return 0
+    # A partial index holding only private rows (none, normally): without it this
+    # check read the whole entries table in every worker at every start (2026-12-10).
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_entries_private ON entries(visibility) "
+                 "WHERE visibility='private'")
     rows = conn.execute(
         "SELECT * FROM entries WHERE visibility='private'").fetchall()
     for r in rows:

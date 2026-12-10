@@ -169,11 +169,22 @@ def _cdb() -> sqlite3.Connection | None:
         c.execute("""CREATE TABLE IF NOT EXISTS pages(
                        key TEXT PRIMARY KEY, built REAL NOT NULL, html TEXT NOT NULL
                      ) WITHOUT ROWID""")
+        # Every stamp this cache has served, so the fallback in _read can look up the
+        # previous build's copy by its exact key (2026-12-10; it used to be a LIKE
+        # '%:key', which cannot use the key index and read the whole 900 MB cache on
+        # every lookup after a deploy).
+        c.execute("CREATE TABLE IF NOT EXISTS stamps(stamp TEXT PRIMARY KEY, seen REAL NOT NULL)")
+        c.execute("INSERT OR IGNORE INTO stamps(stamp, seen) VALUES(?, ?)", (stamp(), time.time()))
         c.commit()
         _local.conn = c
         return c
     except Exception:
         return None
+
+
+# Values derived from the index alone, not from rendering code: a new deploy must not
+# make them look expired (published-map is a 25-query scan of the tools table).
+DATA_KEYS = frozenset({"published-map", "category-stats"})
 
 
 def _k(key: str) -> str:
@@ -201,9 +212,13 @@ def _read(key: str):
         r = c.execute("SELECT built, html FROM pages WHERE key=?", (stamped,)).fetchone()
         if r:
             return (r[0], r[1])
-        r = c.execute("SELECT html FROM pages WHERE key LIKE ? AND key != '__warmlock__' "
-                      "ORDER BY built DESC LIMIT 1", ("%:" + key,)).fetchone()
-        return (0.0, r[0]) if r else None
+        for (old,) in c.execute("SELECT stamp FROM stamps WHERE stamp != ? ORDER BY seen DESC LIMIT 3",
+                                (stamp(),)).fetchall():
+            r = c.execute("SELECT built, html FROM pages WHERE key=?", (f"{old}:{key}",)).fetchone()
+            if r:
+                # A data value does not depend on the rendering code: it keeps its age.
+                return ((r[0] if key in DATA_KEYS else 0.0), r[1])
+        return None
     except Exception:
         return _cache.get(stamped)
 
