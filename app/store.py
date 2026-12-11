@@ -60,7 +60,7 @@ CREATE INDEX IF NOT EXISTS idx_entries_first_seen ON entries(first_seen);
 -- 2026-12-10: the submission listing check looked up
 -- url and owner_domain on every submission; without these it scanned entries.
 CREATE INDEX IF NOT EXISTS idx_entries_url ON entries(url);
-CREATE INDEX IF NOT EXISTS idx_entries_owner_domain ON entries(owner_domain);
+-- idx_entries_owner_domain is created in init(), after _ADD_COLUMNS adds the column.
 
 -- Separate columns so rank.py can weight them independently. An entry is found
 -- through its representative queries far more often than through its name, and
@@ -485,6 +485,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for col, decl in _ADD_COLUMNS.items():
         if col not in have:
             _add_column(conn, f"ALTER TABLE entries ADD COLUMN {col} {decl}")
+    # Indexed here, not in _SCHEMA: on a fresh database the column only exists from this point.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_entries_owner_domain ON entries(owner_domain)")
 
     cols = [r["name"] for r in conn.execute("PRAGMA table_info(entries_fts)")]
     if "tool_text" not in cols:
@@ -604,6 +606,19 @@ def rq_derive(slots: dict) -> tuple[list[str], list[str]]:
     return allq, decl
 
 
+def remove_entry(conn: sqlite3.Connection, key: str) -> bool:
+    """Take one entry out of the public index and everything keyed by it. Caller commits."""
+    ids = [r[0] for r in conn.execute("SELECT id FROM tools WHERE entry_key=?", (key,))]
+    if ids:
+        conn.executemany("DELETE FROM tools_fts WHERE rowid=?", [(i,) for i in ids])
+    conn.execute("DELETE FROM tools WHERE entry_key=?", (key,))
+    conn.execute("DELETE FROM vectors WHERE key=?", (key,))
+    conn.execute("DELETE FROM tool_vectors WHERE key=?", (key,))
+    conn.execute("DELETE FROM observations WHERE entry_key=?", (key,))
+    conn.execute("DELETE FROM entries_fts WHERE key=?", (key,))
+    return conn.execute("DELETE FROM entries WHERE key=?", (key,)).rowcount > 0
+
+
 def upsert_entry(conn: sqlite3.Connection, e: dict, source: str) -> str:
     """Insert or merge one entry.
 
@@ -615,6 +630,11 @@ def upsert_entry(conn: sqlite3.Connection, e: dict, source: str) -> str:
     ident = normalize_identifier(ident_raw) or ident_raw
     url = e.get("url")
     if not ident and not url:
+        return ""
+    # Crawler and site-metadata files (llms.txt, sitemaps, ai.txt, feeds) are not agent
+    # resources: never indexed, whoever lists them (2026-12-11).
+    from .normalize import is_crawler_file
+    if is_crawler_file(url, e.get("type") or e.get("mediaType")):
         return ""
     key = dedupe_key(ident, url)
     now = int(time.time())

@@ -19,6 +19,7 @@ they said. `type_family` is ours, used for matching only.
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
 
 # Canonical families. The key is what we match on; the values are every spelling
 # seen in the wild that means the same thing.
@@ -254,3 +255,26 @@ def dedupe_key(ident: str | None, url: str | None) -> str:
     u = str(url or ident or "").strip().lower()
     u = re.sub(r"^https?://", "", u).rstrip("/")
     return u
+
+
+# Files written for crawlers and site metadata, not anything an agent connects to or calls:
+# llms.txt, sitemaps, robots/ai/security/humans.txt, RSS/Atom feeds, OpenSearch descriptions.
+# Publishers list them in their manifests next to their real resources; indexed as entries they
+# compete with MCP servers and APIs in search for nothing an agent could use (2026-12-11).
+_CRAWLER_PATH = re.compile(
+    r"/(?:llms(?:-[a-z0-9-]+)?\.txt|sitemap[^/]*\.(?:xml|txt)(?:\.gz)?|robots\.txt|ai\.txt|"
+    r"security\.txt|humans\.txt|(?:rss|atom|feed)\.xml|[^/]+\.(?:rss|atom)|opensearch[^/]*\.xml)$", re.I)
+_CRAWLER_TYPES = {"text/llms.txt", "application/rss+xml", "application/atom+xml",
+                  "application/opensearchdescription+xml"}
+
+
+def is_crawler_file(url: object, media_type: object = None) -> bool:
+    """True for site-metadata files that are not agent resources (see above)."""
+    try:
+        path = urlparse(str(url or "")).path.rstrip("/")
+    except ValueError:
+        path = ""
+    if path and _CRAWLER_PATH.search(path):
+        return True
+    t = str(media_type or "").split(";")[0].strip().lower()
+    return t in _CRAWLER_TYPES
