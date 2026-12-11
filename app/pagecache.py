@@ -187,6 +187,16 @@ def _cdb() -> sqlite3.Connection | None:
 DATA_KEYS = frozenset({"published-map", "category-stats"})
 
 
+def _rollback(c) -> None:
+    """End a failed write. A bare `except: pass` after a write left the transaction
+    open on this worker's long-lived connection, holding the cache's write lock for
+    hours: every other worker then waited out its timeout on every page write."""
+    try:
+        c.rollback()
+    except Exception:
+        pass
+
+
 def _k(key: str) -> str:
     """The stored key, tied to the rendering code that produced it."""
     return f"{stamp()}:{key}"
@@ -244,7 +254,7 @@ def _write(key: str, html_: str) -> None:
             c.executemany("DELETE FROM pages WHERE key=?", [(k,) for k in olds])
         c.commit()
     except Exception:
-        pass
+        _rollback(c)
 
 
 def _rebuild(key: str, build, claim: bool = False) -> None:
@@ -330,6 +340,7 @@ def _claim_build(key: str, ttl: int = 180) -> bool:
         if cur.rowcount > 0:
             return True
     except Exception:
+        _rollback(c)
         return True
     _claim_miss[key] = now
     return False
@@ -343,7 +354,7 @@ def _release_build(key: str) -> None:
         c.execute("DELETE FROM pages WHERE key=?", ("__build__|" + key,))
         c.commit()
     except Exception:
-        pass
+        _rollback(c)
 
 
 def _stale_rebuild(key: str, build) -> None:
@@ -522,7 +533,7 @@ def invalidate(keys=()) -> None:
             c.execute("DELETE FROM pages WHERE key=?", (_k(k),))
         c.commit()
     except Exception:
-        pass
+        _rollback(c)
 
 
 def checkpoint() -> None:
