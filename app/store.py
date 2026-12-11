@@ -57,7 +57,7 @@ CREATE INDEX IF NOT EXISTS idx_entries_live      ON entries(live);
 CREATE INDEX IF NOT EXISTS idx_entries_updated   ON entries(updated_at);
 CREATE INDEX IF NOT EXISTS idx_entries_display_name ON entries(display_name);  -- /agents orders by these: without them every page was a 500 MB temp sort (2026-12-10)
 CREATE INDEX IF NOT EXISTS idx_entries_first_seen ON entries(first_seen);
--- 2026-12-10: the free-listing gate (commercial/listing.already_listed) looked up
+-- 2026-12-10: the submission listing check looked up
 -- url and owner_domain on every submission; without these it scanned entries.
 CREATE INDEX IF NOT EXISTS idx_entries_url ON entries(url);
 CREATE INDEX IF NOT EXISTS idx_entries_owner_domain ON entries(owner_domain);
