@@ -606,17 +606,35 @@ def rq_derive(slots: dict) -> tuple[list[str], list[str]]:
     return allq, decl
 
 
+def remove_entries(conn: sqlite3.Connection, keys) -> int:
+    """Take entries out of the public index with everything keyed by them. Caller commits.
+
+    entries_fts keeps the key in an UNINDEXED column, so `DELETE ... WHERE key=?` scans the
+    whole FTS table once per key. Here the scan runs once for the batch, before the first
+    write (so no write lock is held while it reads), and every delete goes by rowid or index."""
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        return 0
+    want = set(keys)
+    fts_rows = [r[0] for r in conn.execute("SELECT rowid, key FROM entries_fts") if r[1] in want]
+    tool_ids = []
+    for k in keys:
+        tool_ids += [r[0] for r in conn.execute("SELECT id FROM tools WHERE entry_key=?", (k,))]
+    conn.executemany("DELETE FROM tools_fts WHERE rowid=?", [(i,) for i in tool_ids])
+    conn.executemany("DELETE FROM entries_fts WHERE rowid=?", [(i,) for i in fts_rows])
+    removed = 0
+    for k in keys:
+        conn.execute("DELETE FROM tools WHERE entry_key=?", (k,))
+        conn.execute("DELETE FROM vectors WHERE key=?", (k,))
+        conn.execute("DELETE FROM tool_vectors WHERE key=?", (k,))
+        conn.execute("DELETE FROM observations WHERE entry_key=?", (k,))
+        removed += conn.execute("DELETE FROM entries WHERE key=?", (k,)).rowcount
+    return removed
+
+
 def remove_entry(conn: sqlite3.Connection, key: str) -> bool:
-    """Take one entry out of the public index and everything keyed by it. Caller commits."""
-    ids = [r[0] for r in conn.execute("SELECT id FROM tools WHERE entry_key=?", (key,))]
-    if ids:
-        conn.executemany("DELETE FROM tools_fts WHERE rowid=?", [(i,) for i in ids])
-    conn.execute("DELETE FROM tools WHERE entry_key=?", (key,))
-    conn.execute("DELETE FROM vectors WHERE key=?", (key,))
-    conn.execute("DELETE FROM tool_vectors WHERE key=?", (key,))
-    conn.execute("DELETE FROM observations WHERE entry_key=?", (key,))
-    conn.execute("DELETE FROM entries_fts WHERE key=?", (key,))
-    return conn.execute("DELETE FROM entries WHERE key=?", (key,)).rowcount > 0
+    """One entry; for more than one use remove_entries (one FTS scan per call). Caller commits."""
+    return remove_entries(conn, [key]) > 0
 
 
 def upsert_entry(conn: sqlite3.Connection, e: dict, source: str) -> str:
