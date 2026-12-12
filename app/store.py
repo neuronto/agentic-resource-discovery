@@ -1664,17 +1664,41 @@ def daily_series(conn: sqlite3.Connection, days: int = 30) -> dict:
 # Pipeline record
 
 def pipeline_start(conn: sqlite3.Connection, stage: str) -> int:
-    cur = conn.execute("INSERT INTO pipeline_runs(stage, started) VALUES(?,?)",
-                       (stage, int(time.time())))
-    conn.commit()
+    cur = _bookkeep(conn, "INSERT INTO pipeline_runs(stage, started) VALUES(?,?)",
+                    (stage, int(time.time())))
     return int(cur.lastrowid)
+
+
+def _bookkeep(conn: sqlite3.Connection, sql: str, args: tuple, tries: int = 20,
+              wait_s: float = 15.0) -> sqlite3.Cursor:
+    """One pipeline bookkeeping write, retried while another writer holds the DB.
+
+    The busy timeout covers a short wait; a stage that worked for hours must not be
+    reported as failed because its one-row record met a writer for longer than that.
+    Rolls back between tries so a failed attempt never leaves a transaction open on
+    this long-lived connection.
+    """
+    for i in range(tries):
+        try:
+            cur = conn.execute(sql, args)
+            conn.commit()
+            return cur
+        except sqlite3.OperationalError as e:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            msg = str(e)
+            if ("locked" not in msg and "busy" not in msg) or i == tries - 1:
+                raise
+            time.sleep(wait_s)
+    raise RuntimeError("unreachable")
 
 
 def pipeline_end(conn: sqlite3.Connection, run_id: int, outcome: str,
                  cause: str | None = None, detail: str | None = None) -> None:
-    conn.execute("UPDATE pipeline_runs SET ended=?, outcome=?, cause=?, detail=? WHERE id=?",
-                 (int(time.time()), outcome, cause, (detail or "")[:2000], run_id))
-    conn.commit()
+    _bookkeep(conn, "UPDATE pipeline_runs SET ended=?, outcome=?, cause=?, detail=? WHERE id=?",
+              (int(time.time()), outcome, cause, (detail or "")[:2000], run_id))
 
 
 def last_good(conn: sqlite3.Connection, stage: str) -> int | None:
