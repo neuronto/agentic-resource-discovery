@@ -343,10 +343,22 @@ def index_manifest(conn, dom: str, data: dict, hit_path: str | None,
         # Bound the transaction to one domain. These writes run inside a
         # gather of up to 2000 coroutines, so without this the lock is held
         # for the whole chunk while every one of them is still fetching.
-        try:
-            conn.commit()
-        except sqlite3.OperationalError:
-            pass
+        # A failed commit leaves the transaction open and its write lock held on this
+        # long-lived connection, across every fetch that follows, until some later
+        # commit succeeds (the page cache did exactly this on 2026-12-11). Retry briefly,
+        # then roll back: the domain is crawled again on the next run.
+        for _ in range(3):
+            try:
+                conn.commit()
+                break
+            except sqlite3.OperationalError:
+                time.sleep(1.0)
+        else:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            got = 0
     return got
 
 

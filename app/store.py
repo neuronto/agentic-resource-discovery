@@ -433,7 +433,7 @@ def _migrate_private(conn: sqlite3.Connection) -> int:
     for r in rows:
         add_private_entry(conn, r["owner_domain"] or "", row_to_entry(r))
         conn.execute("DELETE FROM entries WHERE key=?", (r["key"],))
-        conn.execute("DELETE FROM entries_fts WHERE key=?", (r["key"],))
+        _fts_delete_key(conn, r["key"])
     if rows:
         conn.commit()
     return len(rows)
@@ -487,6 +487,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
             _add_column(conn, f"ALTER TABLE entries ADD COLUMN {col} {decl}")
     # Indexed here, not in _SCHEMA: on a fresh database the column only exists from this point.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_entries_owner_domain ON entries(owner_domain)")
+    # key -> entries_fts rowid. entries_fts keeps `key` UNINDEXED, so a delete by key read
+    # the whole FTS table under the write lock (0.2 s warm, minutes on a busy disk), once
+    # per changed entry: hours-long ingests and a crawl that locked out every other writer
+    # (2026-12-12). The map is filled once by scripts/build_fts_map.py, which then sets
+    # `fts_map_complete`; until that flag is set a miss still falls back to the old scan.
+    conn.execute("CREATE TABLE IF NOT EXISTS entries_fts_map(key TEXT PRIMARY KEY, rid INTEGER NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS store_flags(name TEXT PRIMARY KEY, value TEXT)")
 
     cols = [r["name"] for r in conn.execute("PRAGMA table_info(entries_fts)")]
     if "tool_text" not in cols:
@@ -498,6 +505,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
 def rebuild_fts(conn: sqlite3.Connection) -> int:
     """Reindex every entry. Used after a schema change to entries_fts."""
     conn.execute("DELETE FROM entries_fts")
+    try:
+        conn.execute("DELETE FROM entries_fts_map")
+    except sqlite3.OperationalError:
+        pass
     n = 0
     for r in conn.execute("SELECT key FROM entries").fetchall():
         _reindex(conn, r["key"])
@@ -616,7 +627,11 @@ def remove_entries(conn: sqlite3.Connection, keys) -> int:
     if not keys:
         return 0
     want = set(keys)
-    fts_rows = [r[0] for r in conn.execute("SELECT rowid, key FROM entries_fts") if r[1] in want]
+    if _fts_map_complete(conn):
+        fts_rows = [r[0] for k in keys
+                    for r in conn.execute("SELECT rid FROM entries_fts_map WHERE key=?", (k,))]
+    else:
+        fts_rows = [r[0] for r in conn.execute("SELECT rowid, key FROM entries_fts") if r[1] in want]
     tool_ids = []
     for k in keys:
         tool_ids += [r[0] for r in conn.execute("SELECT id FROM tools WHERE entry_key=?", (k,))]
@@ -628,6 +643,10 @@ def remove_entries(conn: sqlite3.Connection, keys) -> int:
         conn.execute("DELETE FROM vectors WHERE key=?", (k,))
         conn.execute("DELETE FROM tool_vectors WHERE key=?", (k,))
         conn.execute("DELETE FROM observations WHERE entry_key=?", (k,))
+        try:
+            conn.execute("DELETE FROM entries_fts_map WHERE key=?", (k,))
+        except sqlite3.OperationalError:
+            pass
         removed += conn.execute("DELETE FROM entries WHERE key=?", (k,)).rowcount
     return removed
 
@@ -820,6 +839,78 @@ def compute_payment_counts(conn: sqlite3.Connection) -> dict:
     }
 
 
+def build_fts_map(conn: sqlite3.Connection) -> dict:
+    """Fill entries_fts_map and mark it complete. Idempotent; safe to rerun.
+
+    The keys are read from FTS5's own content table (`entries_fts_content`, column c0
+    = key), which reads the first column only and never the long text behind it:
+    ~5 s for 242k rows, where the same read through `entries_fts` held a write lock
+    for over ten minutes on 2026-12-12. That read runs with no lock; the write
+    transaction then only inserts, catches up rows written since the read (by rowid
+    range), drops map rows whose FTS row is gone, and checks the counts.
+    Run it after every process that writes entries_fts runs code that maintains the map."""
+    conn.execute("CREATE TABLE IF NOT EXISTS entries_fts_map(key TEXT PRIMARY KEY, rid INTEGER NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS store_flags(name TEXT PRIMARY KEY, value TEXT)")
+    conn.commit()
+    rows = conn.execute("SELECT id, c0 FROM entries_fts_content").fetchall()
+    conn.commit()                                   # end the read snapshot before writing
+    top = max((r[0] for r in rows), default=0)
+    by_key: dict[str, int] = {}
+    dups = []
+    for rid, key in rows:
+        if key in by_key:
+            dups.append(min(rid, by_key[key]))
+            by_key[key] = max(rid, by_key[key])
+        else:
+            by_key[key] = rid
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for rid in dups:                            # none today; keep a key's newest row
+            conn.execute("DELETE FROM entries_fts WHERE rowid=?", (rid,))
+        conn.execute("DELETE FROM entries_fts_map")
+        conn.executemany("INSERT OR REPLACE INTO entries_fts_map(key, rid) VALUES(?,?)",
+                         [(k, r) for k, r in by_key.items()])
+        late = conn.execute("SELECT id, c0 FROM entries_fts_content WHERE id > ? ORDER BY id",
+                            (top,)).fetchall()
+        conn.executemany("INSERT OR REPLACE INTO entries_fts_map(key, rid) VALUES(?,?)",
+                         [(k, r) for r, k in late])
+        conn.execute("""DELETE FROM entries_fts_map WHERE NOT EXISTS
+                        (SELECT 1 FROM entries_fts_content c WHERE c.id = entries_fts_map.rid)""")
+        n_fts = conn.execute("SELECT COUNT(*) FROM entries_fts_content").fetchone()[0]
+        n_map = conn.execute("SELECT COUNT(*) FROM entries_fts_map").fetchone()[0]
+        if n_fts != n_map:
+            raise RuntimeError(f"map {n_map} != fts {n_fts}; rerun")
+        conn.execute("INSERT OR REPLACE INTO store_flags(name, value) VALUES('fts_map_complete', ?)",
+                     (str(int(time.time())),))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {"fts_rows": n_fts, "mapped": n_map, "duplicates_removed": len(dups),
+            "caught_up": len(late)}
+
+
+def _fts_map_complete(conn: sqlite3.Connection) -> bool:
+    try:
+        return conn.execute("SELECT 1 FROM store_flags WHERE name='fts_map_complete'").fetchone() is not None
+    except sqlite3.OperationalError:
+        return False
+
+
+def _fts_delete_key(conn: sqlite3.Connection, key: str) -> None:
+    """Delete an entry's FTS row by rowid through entries_fts_map. Before the map is
+    complete, a miss falls back to the full-table delete by key (correct, slow)."""
+    try:
+        r = conn.execute("SELECT rid FROM entries_fts_map WHERE key=?", (key,)).fetchone()
+    except sqlite3.OperationalError:
+        r = None
+    if r:
+        conn.execute("DELETE FROM entries_fts WHERE rowid=?", (r[0],))
+        conn.execute("DELETE FROM entries_fts_map WHERE key=?", (key,))
+    elif not _fts_map_complete(conn):
+        conn.execute("DELETE FROM entries_fts WHERE key=?", (key,))
+
+
 def _reindex(conn: sqlite3.Connection, key: str) -> None:
     r = conn.execute("""SELECT key,display_name,description,rep_queries,tags,capabilities
                         FROM entries WHERE key=?""", (key,)).fetchone()
@@ -836,13 +927,17 @@ def _reindex(conn: sqlite3.Connection, key: str) -> None:
     # And what each tool accepts. A description can be one word; the schema
     # names `to_phone_number` and `message_body`, which is what the tool does.
     tt = tt + " " + schema_terms(conn, key)
-    conn.execute("DELETE FROM entries_fts WHERE key=?", (key,))
-    conn.execute("""INSERT INTO entries_fts(key,display_name,description,rep_queries,
+    _fts_delete_key(conn, key)
+    cur = conn.execute("""INSERT INTO entries_fts(key,display_name,description,rep_queries,
                                             tags,capabilities,tool_text)
                     VALUES(?,?,?,?,?,?,?)""",
                  (r["key"], r["display_name"] or "", r["description"] or "",
                   flat(r["rep_queries"]), flat(r["tags"]), flat(r["capabilities"]),
                   tt[:20000]))
+    try:
+        conn.execute("INSERT OR REPLACE INTO entries_fts_map(key, rid) VALUES(?,?)", (key, cur.lastrowid))
+    except sqlite3.OperationalError:
+        pass  # map table absent (a database not yet migrated); the scan fallback still holds
 
 
 def schema_terms(conn: sqlite3.Connection, entry_key: str,
