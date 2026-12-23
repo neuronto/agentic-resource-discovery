@@ -30,10 +30,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 __all__ = ["Entry", "Manifest", "validate", "ValidationError"]
 
-_URN = re.compile(r"^urn:air:[a-zA-Z0-9.-]+(:[a-zA-Z0-9._-]+)+$")
+# ARD 1.0 Appendix C: urn:air:<publisher>:<name>[:<kind>]
+_URN = re.compile(r"^urn:air:[a-zA-Z0-9.-]+:[^:\s]+(:[^:\s]+)?$")
 _SLUG = re.compile(r"[^a-z0-9._-]+")
 
 # The types the official conformance tool accepts without a warning.
@@ -71,7 +72,7 @@ class Entry:
     def _make(cls, kind: str, host: str, name: str, display_name: str,
               url: str, type_: str, description: str = "",
               queries: Iterable[str] = (), **kw) -> "Entry":
-        return cls(identifier=f"urn:air:{host}:{kind}:{_slug(name)}",
+        return cls(identifier=f"urn:air:{host}:{_slug(name)}:{kind}",
                    display_name=display_name, type=type_, url=url,
                    description=description, queries=list(queries), **kw)
 
@@ -100,7 +101,7 @@ class Entry:
         if self.capabilities: d["capabilities"] = self.capabilities
         if self.tags:         d["tags"] = self.tags
         if self.version:      d["version"] = self.version
-        if self.trust_identity: d["trustManifest"] = {"identity": self.trust_identity}
+        if self.trust_identity: d["trustManifests"] = [{"contributor": self.trust_identity}]
         return d
 
 
@@ -173,12 +174,14 @@ def validate(manifest: dict) -> list[str]:
         who = e.get("displayName") or e.get("identifier") or f"entry {i}"
         if not _URN.match(str(e.get("identifier", ""))):
             out.append(f"{who}: identifier must look like "
-                       "urn:air:<domain>:<namespace>:<name>.")
+                       "urn:air:<domain>:<name>[:<kind>].")
         elif e["identifier"] in seen:
             out.append(f"{who}: duplicate identifier.")
         else:
             seen.add(e["identifier"])
-        if not e.get("displayName"): out.append(f"{who}: displayName is required.")
+        if "trustManifest" in e:
+            out.append(f"{who}: trustManifest was renamed in ARD 1.0. Use trustManifests, an "
+                       "array whose items each carry a contributor.")
         if not e.get("type"):        out.append(f"{who}: type is required.")
         if ("url" in e) == ("data" in e):
             out.append(f"{who}: provide exactly one of url or data.")

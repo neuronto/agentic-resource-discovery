@@ -195,7 +195,9 @@ async def run():
 
     # 5. already indexed: submitting again is idempotent and immediate --------
     code, d = await submit({"endpoint": url})
-    check(code == 200 and d["status"] == "indexed" and d["submission"]["id"] != sid, "a fresh submission of an indexed target indexes again with a new row")
+    # Since 2026-11-04 a target verified inside the last 24 hours is answered from the
+    # record instead of being probed again, so there may be no new queue row.
+    check(code == 200 and d["status"] == "indexed", "a fresh submission of an indexed target is answered as indexed")
 
     # 6. a page that is not an MCP server: evidence says so -------------------
     MODE["state"] = "html"
@@ -301,7 +303,7 @@ async def run():
     await main.retry_due_submissions()
     row = submissions.get(d["submission"]["id"])
     c = store.connect()
-    n = c.execute("SELECT COUNT(*) FROM entries WHERE url=? AND sources LIKE '%crawl%'",
+    n = c.execute("SELECT COUNT(*) FROM entries WHERE url=? AND sources LIKE '%submitted%'",
                   (f"{BASE}/mcp",)).fetchone()[0]
     seen = c.execute("SELECT manifest_path FROM crawl_seen WHERE domain=?", (host,)).fetchone()
     c.close()

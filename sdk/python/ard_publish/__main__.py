@@ -79,7 +79,8 @@ def _init(domain: str) -> int:
         print("#   " + line, file=sys.stderr)
     # The IETF ARD drafts of October 2026 (draft-bu-dawn-ard-discovery,
     # draft-jimenez-dawn-ard-initial-contact).
-    print("# Serve it with Content-Type: application/ard+json, and answer HEAD / with", file=sys.stderr)
+    print("# ARD 1.0: serve the same file at .well-known/ai-catalog.json too, as", file=sys.stderr)
+    print("# application/ai-catalog+json. Serve ard.json as application/ard+json, and answer HEAD / with", file=sys.stderr)
     print(f'#   Link: <https://{domain}/.well-known/ard.json>; rel="ard"', file=sys.stderr)
     print(f"#\n# Then: ard-publish validate .well-known/ard.json", file=sys.stderr)
     print(f"# And once it is live:  ard-publish submit {domain}", file=sys.stderr)

@@ -37,7 +37,9 @@ HEADERS = {"user-agent": config.USER_AGENT, "accept": "application/json,*/*"}
 WELL_KNOWN = "/.well-known/ard.json"
 LEGACY     = "/.well-known/ai-catalog.json"
 
-URN_RE = re.compile(r"^urn:air:([a-zA-Z0-9.-]+)(?::([a-zA-Z0-9._:-]+))?:([a-zA-Z0-9._-]+)$")
+# ARD 1.0 Appendix C: urn:air:<publisher>:<name>[:<kind>], at most three components.
+URN_RE = re.compile(r"^urn:air:([a-zA-Z0-9.-]+):([^:\s]+)(?::([^:\s]+))?$")
+ABS_URI_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:\S+$")
 CONFORMANT_TYPES = {
     "application/ai-catalog+json", "application/agent-card+json",
     "application/a2a-agent-card+json", "application/mcp-server-card+json",
@@ -93,8 +95,8 @@ async def discovery(client: httpx.AsyncClient, base: str) -> dict:
     ct = (wkh[2].get("content-type") or "").split(";")[0].strip().lower()
     link = hph[2].get("link") or ""
     out["ietf"] = {
-        "media_type": {"ok": wkh[0] == 200 and ct == "application/ard+json", "value": ct or None,
-                       "want": "application/ard+json"},
+        "media_type": {"ok": wkh[0] == 200 and ct in ("application/ai-catalog+json", "application/ard+json"),
+                       "value": ct or None, "want": "application/ard+json or application/ai-catalog+json"},
         "link_header": {"ok": bool(re.search(r'rel="?ard"?', link)), "value": link[:200] or None},
         "svcb_index": {"ok": svcb, "name": "_index._agents." + base.split("://", 1)[-1],
                        "optional": True},
@@ -148,15 +150,25 @@ def conformance(manifest: dict | None) -> dict:
         ident = e.get("identifier")
         if not ident:
             findings.append({"severity": "error", "entry": label, "message":
-                "Missing identifier. Use urn:air:<your-domain>:<namespace>:<name>."})
+                "Missing identifier. Use urn:air:<your-domain>:<name>, optionally followed by :<kind>."})
         elif not URN_RE.match(str(ident)):
-            findings.append({"severity": "error", "entry": label, "message":
-                f"identifier {ident!r} is not a valid discovery URN. "
-                "Expected urn:air:<publisher>:<namespace>:<name>."})
+            absolute = bool(ABS_URI_RE.match(str(ident))) and not str(ident).startswith("urn:air:")
+            findings.append({"severity": "warning" if absolute else "error", "entry": label, "message":
+                (f"identifier {ident!r} is an absolute URI, which ARD 1.0 accepts, but it carries no "
+                 "publisher binding. Prefer urn:air:<publisher>:<name>[:<kind>].") if absolute else
+                (f"identifier {ident!r} does not follow the ARD 1.0 form "
+                 "urn:air:<publisher>:<name>[:<kind>]. Put a namespace inside the name, "
+                 "as in urn:air:acme.com:finance/trader.")})
 
         if not e.get("displayName"):
-            findings.append({"severity": "error", "entry": label,
-                             "message": "Missing displayName."})
+            findings.append({"severity": "warning", "entry": label,
+                             "message": "Missing displayName. ARD 1.0 recommends it; most clients show it."})
+
+        if "trustManifest" in e and "trustManifests" not in e:
+            findings.append({"severity": "warning", "entry": label, "message":
+                "Carries the singular trustManifest. ARD 1.0 renamed it: use trustManifests, an array "
+                "whose items each name a contributor, for example "
+                '[{"contributor": "did:web:<your-domain>"}].'})
 
         t = e.get("type")
         if not t:
@@ -303,15 +315,16 @@ def recommendations(disc: dict, conf: dict, cov: list[dict], domain: str = "") -
             ["Serve an ARD manifest at /.well-known/ard.json. Nothing else "
              "matters until a consumer can fetch one."], domain, False)
     if not disc["paths"]["well_known"]["found"] and disc["paths"]["legacy"]["found"]:
-        out.append("Your manifest is only on the predecessor path. A conformant "
-                   "consumer MUST fetch /.well-known/ard.json and MAY ignore "
-                   "ai-catalog.json, so serve both.")
+        out.append("Your manifest is only at /.well-known/ai-catalog.json. ARD 1.0 consumers read "
+                   "both paths, but registries and clients built on the 0.9 drafts fetch only "
+                   "/.well-known/ard.json, so serve both.")
     ietf = disc.get("ietf") or {}
     if disc["paths"]["well_known"]["found"] and not (ietf.get("media_type") or {}).get("ok", True):
-        out.append("Serve /.well-known/ard.json as application/ard+json (it is served as "
-                   f"{ietf['media_type'].get('value') or 'no type'}). The IETF ARD drafts of October 2026 "
-                   "register that type, and a client that follows them may treat any other as no "
-                   "manifest. Anything that reads JSON still reads it.")
+        out.append("Serve /.well-known/ard.json as application/ard+json, the type the IETF ARD drafts "
+                   "register, and /.well-known/ai-catalog.json as application/ai-catalog+json, the type "
+                   f"ARD 1.0 recommends (it is served as {ietf['media_type'].get('value') or 'no type'}). "
+                   "Consumers must still read the body whatever the type, so this is a recommendation, "
+                   "not a failure.")
     if ietf.get("link_header") and not ietf["link_header"]["ok"]:
         out.append('Answer HEAD / with Link: </.well-known/ard.json>; rel="ard". The IETF '
                    "initial contact draft has clients read that header before parsing any HTML.")

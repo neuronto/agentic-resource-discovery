@@ -50,11 +50,15 @@ Salesforce and Snowflake.
 It answers one question, *"what is available for this task?"*, then gets out of the
 way. It is a discovery layer, not a runtime, and it does not replace MCP or A2A.
 
-Since 30 October 2026 ARD is also three IETF Internet-Drafts, under the name **Agent
-Resource Discovery**. Same manifest, same path. Two serving details matter more under
-them, and `ard-publish check` now reports both:
+**ARD 1.0** was released on 17 December 2026. Since `ard-publish` 1.4.0 the manifests it
+builds use the 1.0 identifiers and `trustManifests`. Serve the file at
+`/.well-known/ai-catalog.json` as `application/ai-catalog+json`; a manifest you already
+serve at `/.well-known/ard.json` keeps working, because clients must read both.
 
-- serve `/.well-known/ard.json` as **`application/ard+json`**; a client that follows the
+Since 30 October 2026 ARD is also three IETF Internet-Drafts, under the name **Agent
+Resource Discovery**. To reach clients that follow them as well:
+
+- serve the same file at `/.well-known/ard.json` as **`application/ard+json`**; a client that follows the
   drafts may treat any other media type as no manifest
 - answer `HEAD /` with **`Link: </.well-known/ard.json>; rel="ard"`**
 

@@ -67,8 +67,10 @@ async def infer_resources(domain: str) -> list[dict]:
             if res["status"].startswith("ok") or res["status"] == "auth":
                 name = res.get("server_name") or domain
                 found.append({
-                    "identifier": f"urn:air:{domain}:mcp:"
-                                  + re.sub(r"[^a-z0-9-]+", "-", name.lower())[:50],
+                    # ARD 1.0 Appendix C: urn:air:<publisher>:<name>[:<kind>]
+                    "identifier": f"urn:air:{domain}:"
+                                  + (re.sub(r"[^a-z0-9-]+", "-", name.lower())[:50].strip("-") or "server")
+                                  + ":mcp",
                     "displayName": name,
                     "type": "application/mcp-server-card+json",
                     "url": base + path,
@@ -93,7 +95,7 @@ async def infer_resources(domain: str) -> list[dict]:
                 except Exception:
                     pass
                 found.append({
-                    "identifier": f"urn:air:{domain}:api:openapi",
+                    "identifier": f"urn:air:{domain}:openapi:api",
                     "displayName": str(title)[:120],
                     "type": "application/vnd.oai.openapi+json",
                     "url": base + path,
@@ -111,7 +113,7 @@ async def infer_resources(domain: str) -> list[dict]:
                 except Exception:
                     continue
                 found.append({
-                    "identifier": f"urn:air:{domain}:agent:card",
+                    "identifier": f"urn:air:{domain}:agent-card:agent",
                     "displayName": str(card.get("name") or domain)[:120],
                     "type": "application/a2a-agent-card+json",
                     "url": base + path,
@@ -125,7 +127,7 @@ async def infer_resources(domain: str) -> list[dict]:
         st, body = await _get(c, base + "/llms.txt")
         if st == 200 and body.strip():
             found.append({
-                "identifier": f"urn:air:{domain}:doc:llms-txt",
+                "identifier": f"urn:air:{domain}:llms-txt:doc",
                 "displayName": f"{domain} documentation for language models",
                 "type": "text/markdown",
                 "url": base + "/llms.txt",
@@ -144,6 +146,8 @@ def manifest_for(domain: str, entries: list[dict]) -> dict:
             d["representativeQueries"] = [q for q in d["representativeQueries"] if q][:6]
             if not d["representativeQueries"]:
                 d.pop("representativeQueries")
+        # ARD 1.0 §4.5: the publisher's own manifest, attributed to its domain.
+        d.setdefault("trustManifests", [{"contributor": f"did:web:{domain}"}])
         clean.append(d)
     return {
         "specVersion": "1.0",

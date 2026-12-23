@@ -18,6 +18,8 @@ import re
 import sqlite3
 import json
 import time
+import urllib.parse
+from html import unescape
 
 import httpx
 
@@ -237,30 +239,189 @@ def _flush(conn, pending: list[tuple], tries: int = 6) -> bool:
     return False
 
 
+MAX_DOC_BYTES = 5_000_000      # one entry document
+MAX_HEAD_BYTES = 262_144       # how much of a homepage is read for <link>
+MAX_NEST_DEPTH = 4             # ARD 1.0, section 5.2: the recommended depth
+MAX_NESTED_DOCS = 25           # documents followed per publisher, all levels
+MAX_NESTED_ENTRIES = 5_000
+CATALOG_TYPE = "application/ai-catalog+json"
+
+_LINK_TAG = re.compile(r"<link\b[^>]*>", re.I)
+_ATTR = re.compile(r"""([a-zA-Z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
+_RELS = {"ai-catalog", "ard"}
+
+
+def rel_targets(link_headers: list[str], html: str, base: str) -> list[str]:
+    """Where a response says its entries are: the `Link` header first, then
+    `<link>` elements, both relation names alike (ARD 1.0, section 5.1)."""
+    out: list[str] = []
+    for h in link_headers:
+        for m in re.finditer(r"<([^>]*)>([^<]*)", h or ""):
+            rel = re.search(r"""\brel\s*=\s*(?:"([^"]*)"|([^\s;,"]+))""", m.group(2), re.I)
+            if rel and _RELS & set((rel.group(1) or rel.group(2) or "").lower().split()):
+                out.append(urllib.parse.urljoin(base, m.group(1).strip()))
+    for tag in _LINK_TAG.findall(html or ""):
+        at = {k.lower(): (x or y or z) for k, x, y, z in _ATTR.findall(tag)}
+        if at.get("href") and _RELS & set(at.get("rel", "").lower().split()):
+            out.append(urllib.parse.urljoin(base, unescape(at["href"]).strip()))
+    return [u for u in dict.fromkeys(out) if u.startswith(("https://", "http://"))]
+
+
+def _entry_document(raw: bytes) -> dict | None:
+    """A JSON object carrying `entries`, whatever media type it came with: 1.0
+    forbids refusing a document on that ground."""
+    try:
+        d = json.loads(raw)
+    except Exception:
+        return None
+    return d if isinstance(d, dict) and isinstance(d.get("entries"), list) else None
+
+
+async def _get_followed(client: httpx.AsyncClient, url: str) -> dict | None:
+    """Fetch a document whose address a publisher chose, not us. Every hop is
+    checked against the private-address guard, because a link or a nested entry
+    could otherwise point this fetcher at our own network."""
+    from . import resolve
+    for _ in range(4):
+        host = urllib.parse.urlsplit(url).hostname
+        if not host or not await asyncio.to_thread(resolve.is_safe_target, host):
+            return None
+        async with client.stream("GET", url, follow_redirects=False) as r:
+            if r.is_redirect:
+                url = urllib.parse.urljoin(url, r.headers.get("location", ""))
+                if not url.startswith(("https://", "http://")):
+                    return None
+                continue
+            if r.status_code != 200:
+                return None
+            buf = b""
+            async for part in r.aiter_bytes():
+                buf += part
+                if len(buf) > MAX_DOC_BYTES:
+                    return None
+            return _entry_document(buf)
+    return None
+
+
+async def _homepage_document(client: httpx.AsyncClient, base: str) -> dict | None:
+    async with client.stream("GET", base + "/") as r:
+        links, final = r.headers.get_list("link"), str(r.url)
+        html = b""
+        if "html" in r.headers.get("content-type", ""):
+            async for part in r.aiter_bytes():
+                html += part
+                if len(html) > MAX_HEAD_BYTES or b"</head>" in html:
+                    break
+    merged: list[dict] = []
+    for u in rel_targets(links, html.decode("utf-8", "replace"), final)[:4]:
+        try:
+            d = await _get_followed(client, u)
+        except Exception:
+            continue
+        if d:
+            merged.append(d)
+    return _merge_documents(merged)
+
+
+def _merge_documents(docs: list[dict]) -> dict | None:
+    """One document out of several. The same identifier at two names is one
+    artifact, and the first copy wins."""
+    if not docs:
+        return None
+    seen: set = set()
+    entries = []
+    for d in docs:
+        here = set()
+        for e in d["entries"]:
+            # (identifier, version) names one entry; two versions are two entries.
+            k = ((str(e.get("identifier") or e.get("url") or ""), str(e.get("version") or ""))
+                 if isinstance(e, dict) else ("", ""))
+            if k[0] and k in seen:
+                continue
+            here.add(k)
+            entries.append(e)
+        seen |= here
+    return {**docs[0], "entries": entries}
+
+
+async def _with_nested(client: httpx.AsyncClient, doc: dict) -> dict:
+    """Read the catalogues an entry of type `application/ai-catalog+json`
+    refers to, by `url` or inline in `data`, to the recommended depth and never
+    the same address twice."""
+    visited: set = set()
+    docs, level = [doc], [doc]
+    total = len(doc["entries"])
+    for _ in range(MAX_NEST_DEPTH):
+        nxt = []
+        for d in level:
+            for e in d["entries"]:
+                if not isinstance(e, dict) or str(e.get("type") or "").split(";")[0].strip().lower() != CATALOG_TYPE:
+                    continue
+                if len(docs) + len(nxt) > MAX_NESTED_DOCS or total >= MAX_NESTED_ENTRIES:
+                    break
+                inner, u = e.get("data"), e.get("url")
+                if isinstance(inner, dict):
+                    child = inner if isinstance(inner.get("entries"), list) else None
+                elif isinstance(u, str) and u.startswith(("https://", "http://")) and u not in visited:
+                    visited.add(u)
+                    try:
+                        child = await _get_followed(client, u)
+                    except Exception:
+                        child = None
+                else:
+                    child = None
+                if child:
+                    child = {**child, "entries": child["entries"][:MAX_NESTED_ENTRIES - total]}
+                    total += len(child["entries"])
+                    nxt.append(child)
+        if not nxt:
+            break
+        docs += nxt
+        level = nxt
+    return doc if len(docs) == 1 else _merge_documents(docs)
+
+
 async def fetch_manifest(dom: str, client: httpx.AsyncClient | None = None
                          ) -> tuple[dict | None, str | None]:
-    """The network half of a crawl: the first well-known path that answers with
-    a manifest, and which path it was. No database, so it can run on the event
-    loop with nothing held."""
+    """The network half of a crawl. No database, so it can run on the event
+    loop with nothing held.
+
+    Resolves a domain the way ARD 1.0 requires (section 5.1): both well-known
+    names are read and their entries merged, a document is never refused over
+    its media type, and where neither path answers the homepage's `Link` header
+    and `<link>` elements are honoured under both relation names. The second
+    value is the first well-known path that answered, or None when the entries
+    were found through a relation."""
     base = dom if dom.startswith("http") else f"https://{dom}"
     own = client is None
     if own:
         client = httpx.AsyncClient(headers=HEADERS, timeout=config.CRAWL_TIMEOUT_S,
                                    follow_redirects=True)
+
+    async def well_known(path: str) -> dict | None:
+        try:
+            r = await client.get(base + path)
+            if r.status_code == 200 and len(r.content) <= MAX_DOC_BYTES:
+                return _entry_document(r.content)
+        except Exception:
+            pass
+        return None
+
     try:
-        for path in PATHS:
+        got = await asyncio.gather(*(well_known(p) for p in PATHS))
+        hit = next((p for p, d in zip(PATHS, got) if d), None)
+        doc = _merge_documents([d for d in got if d])
+        if doc is None:
             try:
-                r = await client.get(base + path)
-                if r.status_code == 200 and r.headers.get("content-type", "").find("json") >= 0:
-                    d = r.json()
-                    if isinstance(d, dict) and isinstance(d.get("entries"), list):
-                        return d, path
+                doc = await _homepage_document(client, base)
             except Exception:
-                continue
+                doc = None
+        if doc is None:
+            return None, None
+        return await _with_nested(client, doc), hit
     finally:
         if own:
             await client.aclose()
-    return None, None
 
 
 def _without_placeholder_queries(e: dict) -> dict:
@@ -291,6 +452,46 @@ def _without_placeholder_queries(e: dict) -> dict:
     return e if len(keep) == len(rq) else {**e, "representativeQueries": keep}
 
 
+_SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+                     r"(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?"
+                     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$", re.A)
+
+
+def _precedence(v: str) -> tuple | None:
+    """Semantic Versioning precedence as a sortable key; None when not SemVer."""
+    m = _SEMVER.match(v or "")
+    if not m:
+        return None
+    pre = tuple((0, int(x), "") if x.isdigit() else (1, 0, x) for x in m.group(4).split(".")) if m.group(4) else ()
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if pre else 1, pre)
+
+
+def latest_versions(entries: list) -> list:
+    """One entry per identifier, the latest: SemVer precedence when every version
+    is SemVer, else `updatedAt` when every entry has one, else the first listed
+    (ARD 1.0, 4.6). The index holds one row per identifier, so without this the
+    last version in document order won."""
+    from datetime import datetime
+    groups: dict[str, list] = {}
+    for e in entries:
+        if isinstance(e, dict) and e.get("identifier"):
+            groups.setdefault(str(e["identifier"]), []).append(e)
+    drop: set[int] = set()
+    for g in groups.values():
+        if len(g) < 2:
+            continue
+        keys = [_precedence(str(e.get("version") or "")) for e in g]
+        if any(k is None for k in keys):
+            when = [store.rfc3339(e.get("updatedAt")) for e in g]
+            try:
+                keys = [datetime.fromisoformat(w.upper().replace("Z", "+00:00")) for w in when] if all(when) else [0] * len(g)
+            except ValueError:
+                keys = [0] * len(g)
+        best = keys.index(max(keys))
+        drop |= {id(e) for i, e in enumerate(g) if i != best}
+    return [e for e in entries if id(e) not in drop]
+
+
 def index_manifest(conn, dom: str, data: dict, hit_path: str | None,
                    strict: bool = True, source: str = "crawl") -> int:
     """The write half: upsert every entry of a fetched manifest in one
@@ -309,7 +510,7 @@ def index_manifest(conn, dom: str, data: dict, hit_path: str | None,
     it always did, because one dropped entry there is cheaper than one dropped
     domain."""
     got = 0
-    for e in data.get("entries") or []:
+    for e in latest_versions(data.get("entries") or []):
         if not isinstance(e, dict):
             continue
         e = _without_placeholder_queries(e)

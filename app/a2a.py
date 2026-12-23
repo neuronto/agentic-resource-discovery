@@ -120,7 +120,7 @@ def card() -> dict:
         "additionalInterfaces": [
             {"url": f"{B}/mcp", "protocolBinding": "MCP", "protocolVersion": "2025-06-18"},
             {"url": f"{B}/.well-known/ard.json", "protocolBinding": "ARD",
-             "protocolVersion": "0.91"},
+             "protocolVersion": "1.0"},
         ],
     }
 

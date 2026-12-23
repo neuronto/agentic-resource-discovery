@@ -243,10 +243,14 @@ def _passes_filter(row: sqlite3.Row, flt: dict | None) -> bool:
             have = {str(x).lower() for x in json.loads(row[field] or "[]")}
             if not ({v.lower() for v in values} & have):
                 return False
+        elif field == "version":
+            # Exact strings: 1.0 and 1.0.0 are two versions (ARD 1.0, 4.6).
+            if (row["version"] or "") not in values:
+                return False
         elif field == "publisher":
             if (row["publisher"] or "").lower() not in {v.lower() for v in values}:
                 return False
-        elif field.startswith("trustManifest."):
+        elif field.startswith(("trustManifest.", "trustManifests", "$.trustManifests", "$.trustManifest")):
             if not row["trust_identity"]:
                 return False
         # Unknown filter keys are ignored rather than fatal: the spec expects

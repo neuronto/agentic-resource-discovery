@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import queue
 import sqlite3
 import threading
@@ -307,6 +308,9 @@ _ADD_COLUMNS = {
     # something about it CHANGED; before 2026-11-04 every re-sighting rewrote the
     # row and its full-text document, which made one registry walk take 2.5 hours.
     "seen_at":         "INTEGER",
+    # The publisher's own `updatedAt` (RFC 3339). ARD 1.0 (5.3.2) requires a result to
+    # carry it when the entry has one, so a merging registry can order versions.
+    "entry_updated":   "TEXT",
     # Vestigial: private entries were briefly stored here behind these two
     # columns before moving to `private_entries`. Retained only so the one-time
     # migration in `init` can find any row left over from that design, and as a
@@ -656,6 +660,34 @@ def remove_entry(conn: sqlite3.Connection, key: str) -> bool:
     return remove_entries(conn, [key]) > 0
 
 
+
+def trust_contributor(e: dict, publisher: str | None = None) -> str | None:
+    """The trust identity an entry declares, read from ARD 1.0 `trustManifests`
+    (the publisher manifest first, else the first contributor) or from the
+    0.9 singular `trustManifest.identity` that older publishers still serve."""
+    tms = e.get("trustManifests")
+    if isinstance(tms, list):
+        contribs = [_s(t.get("contributor")) for t in tms if isinstance(t, dict) and _s(t.get("contributor"))]
+        if contribs:
+            pub = (publisher or "").lower()
+            for c in contribs:
+                if pub and (c.lower() in ("did:web:" + pub, "https://" + pub, "https://" + pub + "/")
+                            or c.lower().startswith("spiffe://" + pub + "/")):
+                    return c
+            return contribs[0]
+    tm = e.get("trustManifest")
+    return _s(tm.get("identity")) if isinstance(tm, dict) else None
+
+
+_RFC3339 = re.compile(r"^\d{4}-\d\d-\d\d[Tt]\d\d:\d\d:\d\d(?:\.\d+)?(?:[Zz]|[+-]\d\d:\d\d)$")
+
+
+def rfc3339(v: Any) -> str | None:
+    """The value when it is a date-time with a UTC offset, else None: ARD 1.0
+    (4.6) orders versions by nothing looser."""
+    return v if isinstance(v, str) and _RFC3339.match(v) else None
+
+
 def upsert_entry(conn: sqlite3.Connection, e: dict, source: str) -> str:
     """Insert or merge one entry.
 
@@ -677,8 +709,7 @@ def upsert_entry(conn: sqlite3.Connection, e: dict, source: str) -> str:
     now = int(time.time())
     fam = media_family(e.get("type") or e.get("mediaType"))
     pub = publisher_of(ident, url)
-    tm = e.get("trustManifest")
-    trust = _s(tm.get("identity")) if isinstance(tm, dict) else None
+    trust = trust_contributor(e, pub)
 
     row = conn.execute("SELECT * FROM entries WHERE key=?", (key,)).fetchone()
     if row:
@@ -713,6 +744,7 @@ def upsert_entry(conn: sqlite3.Connection, e: dict, source: str) -> str:
             "rep_queries_declared": json.dumps(rq_decl),
             "trust_identity": trust if trust is not None else row["trust_identity"],
             "version": _s(e.get("version")) or row["version"],
+            "entry_updated": rfc3339(e.get("updatedAt")) or row["entry_updated"],
             "sources": json.dumps(sorted(srcs)),
         }
         changed = any(new[k] != row[k] for k in new)
@@ -726,12 +758,12 @@ def upsert_entry(conn: sqlite3.Connection, e: dict, source: str) -> str:
             url=COALESCE(NULLIF(?,''),url), publisher=COALESCE(?,publisher),
             tags=?, capabilities=?, rep_queries=?, rq_sources=?, rep_queries_declared=?,
             trust_identity=COALESCE(?,trust_identity),
-            version=COALESCE(NULLIF(?,''),version), sources=?, updated_at=?, seen_at=?
+            version=COALESCE(NULLIF(?,''),version), entry_updated=?, sources=?, updated_at=?, seen_at=?
             WHERE key=?""",
             (_s(e.get("displayName")) or "", _s(desc) or "", _s(e.get("type") or e.get("mediaType")) or "",
              fam, _s(url) or "", pub, json.dumps(tags), json.dumps(caps), json.dumps(rq),
              json.dumps(slots), json.dumps(rq_decl),
-             trust, _s(e.get("version")) or "", json.dumps(sorted(srcs)), now, now, key))
+             trust, _s(e.get("version")) or "", new["entry_updated"], json.dumps(sorted(srcs)), now, now, key))
         if pay_changed:
             set_payment(conn, key, declared=declared)
         if changed:
@@ -742,14 +774,14 @@ def upsert_entry(conn: sqlite3.Connection, e: dict, source: str) -> str:
         rq, rq_decl = rq_derive(slots)
         conn.execute("""INSERT INTO entries(key,identifier,identifier_raw,display_name,description,
             type_raw,type_family,url,publisher,tags,capabilities,rep_queries,rq_sources,
-            rep_queries_declared,trust_identity,version,sources,first_seen,updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            rep_queries_declared,trust_identity,version,entry_updated,sources,first_seen,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (key, _s(ident or url), _s(ident_raw), _s(e.get("displayName")) or "",
              _s(e.get("description")) or "",
              _s(e.get("type") or e.get("mediaType")) or "", fam, _s(url) or "", pub,
              _jlist(e.get("tags")), _jlist(e.get("capabilities")), json.dumps(rq),
              json.dumps(slots), json.dumps(rq_decl),
-             trust, _s(e.get("version")) or "", json.dumps([source]), now, now))
+             trust, _s(e.get("version")) or "", rfc3339(e.get("updatedAt")), json.dumps([source]), now, now))
     conn.execute("UPDATE entries SET seen_at=? WHERE key=?", (now, key))
     declared = payments.from_entry(e)
     if declared:
@@ -1227,10 +1259,13 @@ def row_to_entry(r: sqlite3.Row) -> dict:
         # a field the spec defines as the publisher's statement.
         "representativeQueries": _declared(r) or None,
     }
-    if r["trust_identity"]:
-        out["trustManifest"] = {"identity": r["trust_identity"]}
+    if r["trust_identity"] and re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:\S+$", r["trust_identity"]):
+        # ARD 1.0 §4.5: an array of manifests, each attributed to a contributor.
+        out["trustManifests"] = [{"contributor": r["trust_identity"]}]
     if r["version"]:
         out["version"] = r["version"]
+    if "entry_updated" in r.keys() and r["entry_updated"]:
+        out["updatedAt"] = r["entry_updated"]
     out = {k: v for k, v in out.items() if v is not None}
     # Payment terms as JSON-LD extension terms under the `pay:` prefix the
     # specification's worked example uses, bound in the entry's own @context,

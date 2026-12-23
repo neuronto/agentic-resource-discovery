@@ -25,10 +25,16 @@ ARD answers one question, **"what is available for this task?"**, and then gets 
 of the way. It is not a runtime and does not replace MCP or A2A. It tells an agent
 what exists; the agent connects using the resource's own protocol.
 
+**ARD 1.0 was released on 17 December 2026**, and this registry implements it: it reads
+both well-known names and both link relations, follows nested catalogs, keeps the latest
+version of each identifier, and returns `trustManifests`. The specification's own
+conformance tool passes it as publisher and as registry with 0 errors and 0 warnings,
+strict JSON Schema validation included.
+
 Since **30 October 2026** ARD is also three IETF Internet-Drafts in the DAWN effort
 (Discovery of Agents With Names), under the name **Agent Resource Discovery**. Same
-protocol, same `/.well-known/ard.json`, same `urn:air` identifiers. This registry follows
-both the specification (v0.91) and the drafts; see [IETF drafts](#ietf-drafts) below.
+entries and `urn:air` identifiers. This registry follows both the specification (1.0) and
+the drafts; see [IETF drafts](#ietf-drafts) below.
 
 ## The problem it solves
 
@@ -200,7 +206,7 @@ claude mcp add --transport http neuronto https://neuronto.com/mcp
 | `GET /bench`, `GET /adoption` | Retrieval measurement, and who publishes a manifest. |
 | `GET /health` | Liveness: the service and its database answer, and how old the last index refresh is (`ingest_age_s`, `stale`). Never counts anything; the counts it shows are the stored statistics, with `asOf`. |
 | `GET /stats`, `GET /metrics.json` | The index statistics. They are computed by the jobs that change the index and stored, so every surface reports the same numbers; `asOf` says when. |
-| `GET /.well-known/ard.json` | Our own publisher manifest, served as `application/ard+json`. Its `application/ai-registry+json` entry carries the base URL, `https://neuronto.com`. |
+| `GET /.well-known/ard.json` | Our own publisher manifest, served as `application/ard+json`, the type the IETF drafts name. The same document is at `/.well-known/ai-catalog.json` as `application/ai-catalog+json`, the type ARD 1.0 names. Its `application/ai-registry+json` entry carries the base URL, `https://neuronto.com`. |
 | `GET /v0.1/servers`, `GET /v0.1/servers/{name}/versions[/{version}]` | The MCP Registry v0.1 read API, so an MCP host can use this index as its server gallery. `/verified/v0.1/...` serves only servers whose endpoint answered a handshake. See below. |
 | `GET /openapi.json` | OpenAPI 3.1 for everything above. |
 | `GET /.well-known/api-catalog` | RFC 9727 catalogue of the descriptions above. |
@@ -361,7 +367,7 @@ individual drafts, version 00, valid until 3 May 2027; not an RFC.
 | [draft-jimenez-dawn-ard-initial-contact](https://datatracker.ietf.org/doc/draft-jimenez-dawn-ard-initial-contact/) | Finding a manifest: the well-known URI, SVCB at `_index._agents`, DNS-SD `_ard._tcp`, `Link: rel="ard"`, Multicast DNS |
 | [draft-bu-dawn-ard-discovery](https://datatracker.ietf.org/doc/draft-bu-dawn-ard-discovery/) | Entry and manifest format (CDDL), `/search`, `/explore`, `/agents`, errors, federation, IANA registrations |
 
-What this registry does for each requirement that differs from v0.91 of the specification:
+What this registry does for each requirement that differs from the specification:
 
 | Requirement | Here | Check |
 |---|---|---|
@@ -389,9 +395,8 @@ serve one at `/.well-known/ard.json`, **none of them as `application/ard+json`**
 organisations, and the manifest rate across every host the crawler has seen. At the time
 of writing, three of the twenty organisations on the watchlist publish a manifest:
 Hugging Face, Vercel and Zapier. All three serve it at `/.well-known/ai-catalog.json`,
-the path v0.91 renamed. Of 178 publishers our crawler has found, **157 serve the older
-`ai-catalog.json` and only 14 serve `ard.json`**, which is why the tracker checks both:
-measuring the path rather than the practice gets the answer wrong.
+the name ARD 1.0 recommends. The tracker checks both names, as 1.0 requires of every
+client: measuring the path rather than the practice gets the answer wrong.
 
 ## The open dataset
 
@@ -488,10 +493,9 @@ curl -X POST https://neuronto.com/submit \
   -H 'content-type: application/json' -d '{"domain":"example.com"}'
 ```
 
-Serve it at `/.well-known/ai-catalog.json` as well. Version 0.91 of the specification
-renamed the file, but the deployed base has not moved: of the ARD publishers verified so
-far, the large majority still serve only the older path, so a consumer that checks one name
-misses most of the ecosystem.
+Which name? ARD 1.0 recommends `/.well-known/ai-catalog.json` to a first-time publisher and
+requires every client to read `/.well-known/ard.json` as well, so either is found. Serving
+both also reaches clients that follow the IETF drafts, which name only `ard.json`.
 
 Include `representativeQueries` on every entry. It is the term registries build their
 semantic index from, and an entry without it is a valid catalogue entry that no
@@ -554,7 +558,7 @@ query their own text accounts for, which means the same thing at any size.
 
 ## Specification
 
-- [Agentic Resource Discovery](https://agenticresourcediscovery.org/spec), v0.91
+- [Agentic Resource Discovery](https://agenticresourcediscovery.org/spec), 1.0
 - [ards-project/ard-spec](https://github.com/ards-project/ard-spec)
 - IETF Internet-Drafts, Agent Resource Discovery (October 2026):
   [architecture](https://datatracker.ietf.org/doc/draft-bu-dawn-ard-architecture/),

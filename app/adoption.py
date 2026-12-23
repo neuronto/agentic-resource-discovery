@@ -132,6 +132,6 @@ def report(conn) -> dict:
         "method": ("one GET of each known manifest path per host, "
                    + " then ".join(_PATHS) +
                    "; a 200 that does not parse as an ARD manifest object is recorded as "
-                   "absent. Both paths are checked because v0.91 renamed the file to "
-                   "ard.json and the ecosystem still serves the older ai-catalog.json"),
+                   "absent. Both paths are checked because ARD 1.0 requires a client "
+                   "to read both, and most publishers serve only ai-catalog.json"),
     }

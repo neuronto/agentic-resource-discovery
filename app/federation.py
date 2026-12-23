@@ -150,6 +150,8 @@ async def _one(client: httpx.AsyncClient, up: tuple, text: str, page_size: int,
                 "capabilities": e.get("capabilities"),
                 "representativeQueries": e.get("representativeQueries"),
                 "source": source,
+                # A merging registry passes on what orders the versions (ARD 1.0, 5.3.2).
+                **{k: e[k] for k in ("version", "updatedAt", "trustManifests") if e.get(k)},
             })
         return {"id": uid, "name": name, "source": source, "ok": True,
                 "ms": ms, "results": clean}

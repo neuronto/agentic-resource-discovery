@@ -1,7 +1,7 @@
 """Neuronto - an ARD registry, publisher and index.
 
 Implements the Registry REST API of the Agentic Resource Discovery
-specification v0.91, including the parts nobody else does:
+specification 1.0, including the parts nobody else does:
 
   * `federation: auto` (§5.4), the spec's default mode. Measured on 2026-08-31:
     all four existing registries returned identical results for `auto` and
@@ -939,7 +939,7 @@ def _manifest() -> dict:
         "entries": [{
             # §5.3: a registry's base URL is discovered by finding an entry of
             # this type. This is how Neuronto becomes findable AS a registry.
-            "identifier": "urn:air:neuronto.com:registry:neuronto",
+            "identifier": "urn:air:neuronto.com:registry",
             "displayName": "Neuronto ARD Registry: Agentic Resource Discovery (ARD) registry",
             "type": "application/ai-registry+json",
             # The base URL: a client appends /search, /explore or /agents
@@ -966,9 +966,9 @@ def _manifest() -> dict:
             ],
             "tags": ["registry", "discovery", "ard", "federation", "index", "mcp",
                      "mcp-server", "search", "tool-discovery", "agents"],
-            "trustManifest": {"identity": "did:web:neuronto.com"},
+            "trustManifests": [{"contributor": "did:web:neuronto.com"}],
         }, {
-            "identifier": "urn:air:neuronto.com:tool:ard-publish",
+            "identifier": "urn:air:neuronto.com:ard-publish",
             "displayName": "ard-publish - build and verify an ARD manifest",
             "type": "application/ai-catalog+json",
             "url": f"{B}/publish",
@@ -986,9 +986,9 @@ def _manifest() -> dict:
             ],
             "tags": ["ard", "sdk", "publishing", "validation", "python", "open-source",
                      "mcp-server", "discoverability", "manifest"],
-            "trustManifest": {"identity": "did:web:neuronto.com"},
+            "trustManifests": [{"contributor": "did:web:neuronto.com"}],
         }, {
-            "identifier": "urn:air:neuronto.com:mcp:discovery",
+            "identifier": "urn:air:neuronto.com:mcp",
             "displayName": "Neuronto ARD Registry: ARD and MCP discovery (MCP server)",
             "type": "application/mcp-server-card+json",
             "url": f"{B}/.well-known/mcp/server-card.json",
@@ -1005,7 +1005,7 @@ def _manifest() -> dict:
             ],
             "tags": ["mcp", "discovery", "search", "ard", "mcp-server",
                      "tool-discovery", "registry", "agents"],
-            "trustManifest": {"identity": "did:web:neuronto.com"},
+            "trustManifests": [{"contributor": "did:web:neuronto.com"}],
         }],
     }
 
@@ -1059,11 +1059,18 @@ def apis_json():
     }, headers={"Cache-Control": "public, max-age=3600"})
 
 
-ARD_MEDIA_TYPE = "application/ard+json"
+# ARD 1.0 (2026-12-17) §5.1: the well-known document SHOULD be served as
+# application/ai-catalog+json, and a consumer MUST NOT refuse it on media type.
+# (The IETF drafts of October 2026 name application/ard+json; ARD 1.0 is what
+# deployed consumers implement.)
+ARD_MEDIA_TYPE = "application/ai-catalog+json"
+# The IETF drafts register application/ard+json for /.well-known/ard.json; each path
+# is served with the type its own document names, and both carry the same body.
+IETF_ARD_MEDIA_TYPE = "application/ard+json"
 
 
 @app.get("/.well-known/ard.json", include_in_schema=False)
-def ard_json(): return JSONResponse(_manifest(), headers=CACHE, media_type=ARD_MEDIA_TYPE)
+def ard_json(): return JSONResponse(_manifest(), headers=CACHE, media_type=IETF_ARD_MEDIA_TYPE)
 
 @app.get("/.well-known/ai-catalog.json", include_in_schema=False)
 def ai_catalog(): return JSONResponse(_manifest(), headers=CACHE, media_type=ARD_MEDIA_TYPE)
@@ -1141,7 +1148,7 @@ Three interfaces, same index. Pick whichever you already speak.
   every tool answers inside the request that asked.
 - A2A (JSON-RPC): POST {B}/a2a, card at {B}/.well-known/agent-card.json
   Method message/send, returns a Message. No tasks, no streaming.
-- REST (ARD v0.91): POST {B}/search with {{"query": {{"text": "..."}}}}
+- REST (ARD 1.0): POST {B}/search with {{"query": {{"text": "..."}}}}
   Only what you can pay for, under a price: add "filter": {{"pay:protocol": ["x402"],
   "maxPricePerCall": 0.01}} inside query. Terms come from the publisher's manifest or
   the endpoint's own 402. You pay the provider directly, never this registry.
@@ -1195,8 +1202,8 @@ discovery layer, not a runtime, and does not replace MCP or A2A.
 Since 30 October 2026 ARD is also three IETF Internet-Drafts in the DAWN effort,
 under the name Agent Resource Discovery: draft-bu-dawn-ard-architecture,
 draft-jimenez-dawn-ard-initial-contact and draft-bu-dawn-ard-discovery. Same
-protocol; manifests are served as application/ard+json, and a registry entry
-carries the base URL. Write-up: {B}/blog/ard-ietf-internet-draft
+protocol; the drafts name application/ard+json for the manifest, and a registry
+entry carries the base URL. Write-up: {B}/blog/ard-ietf-internet-draft
 Daily readiness of every known ARD publisher against the drafts: {B}/ard-ietf-readiness
 (data: {B}/data/ard-ietf-readiness.json, CC BY 4.0)
 Monthly Agent Readiness Index of the Tranco top 10,000: llms.txt, MCP and A2A cards,
@@ -1214,7 +1221,7 @@ offer at /.well-known/ard.json. Neuronto is an ARD registry and a publisher.
 {c['entries']} resources from {c['publishers']} publishers, {c['live']} verified
 to respond. Refreshed continuously.
 
-## API (ARD v0.91 and the IETF drafts, no key, no signup)
+## API (ARD 1.0 and the IETF drafts, no key, no signup)
 
 - POST {B}/search    {{"query":{{"text":"..."}},"federation":"auto"}}
 - POST {B}/explore   facet counts over the index
@@ -1380,7 +1387,9 @@ PRIVACY_OVERRIDES: dict[str, Any] = {}
 SUBMIT_EXTRAS: list = []
 
 
-_ARD_LINK = f'<{config.PUBLIC_BASE}/.well-known/ard.json>; rel="ard"; type="application/ard+json"'
+# ARD 1.0 (5.1) registers `ai-catalog`; the IETF drafts name `ard`. Both are sent.
+_ARD_LINK = (f'<{config.PUBLIC_BASE}/.well-known/ard.json>; rel="ard"; type="application/ard+json", '
+             f'<{config.PUBLIC_BASE}/.well-known/ai-catalog.json>; rel="ai-catalog"; type="application/ai-catalog+json"')
 
 
 @app.get("/", include_in_schema=False)
@@ -3159,7 +3168,7 @@ async def _submit(body: dict, source: str = "http", probe: bool = False,
     if not dry:
         _invalidate_after_submit(body)
 
-    if not path and after == 0:
+    if not data and after == 0:
         # No manifest is not the same as nothing to index. Most MCP developers
         # have a server and no manifest, and this door used to send them away
         # to guess the endpoint and come back through the other one. Look for
