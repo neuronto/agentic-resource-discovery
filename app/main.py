@@ -1292,9 +1292,9 @@ no allowlist.
 
 # ─────────────────────────── Operations ─────────────────────────────────────
 
-# The index is stale when no ingest has succeeded for this long. The pipeline runs
-# every six hours, so two missed runs and some slack.
-STALE_AFTER_S = 15 * 3600
+# The index is stale when no ingest has succeeded for this long. Set it to a little more
+# than your own ingest interval; the default fits a pipeline that runs every six hours.
+STALE_AFTER_S = int(os.getenv("NEURONTO_STALE_AFTER_HOURS", "15")) * 3600
 
 
 @app.get("/health")

@@ -245,6 +245,19 @@ async def sweep(conn, limit: int = 500, only_stale: bool = True,
             found.append((key, res))
         await asyncio.gather(*(one(r["key"], r["url"]) for r in rows),
                              return_exceptions=True)
+        # A connect timeout is as often our side as theirs: too many connections at once
+        # and the network drops the rest. Ask those again, slowly, before believing it.
+        late = {k for k, res in found if res["status"] == "error:ConnectTimeout"}
+        if late:
+            found[:] = [f for f in found if f[0] not in late]
+            sem = asyncio.Semaphore(max(4, conc // 3))
+            await asyncio.gather(*(one(r["key"], r["url"]) for r in rows if r["key"] in late),
+                                 return_exceptions=True)
+    late_n = sum(res["status"] == "error:ConnectTimeout" for _, res in found)
+    if len(rows) >= 200 and late_n > len(rows) * 0.2:
+        # Our deadline is not their failure. Record only what answered.
+        found = [f for f in found if f[1]["status"] != "error:ConnectTimeout"]
+        stats["not_recorded"] = late_n
 
     # Writes are serialised here rather than inside the gather: SQLite takes one
     # writer, and doing it after the network phase keeps the transaction short.
