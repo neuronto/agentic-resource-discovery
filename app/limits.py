@@ -64,6 +64,9 @@ RULES: dict[str, tuple[int, int, int]] = {
     "claim":          (200, 3600, 600),
     # Key required already, so this only bounds a compromised or runaway key.
     "private_write":  (300, 3600, 300),
+    # A local read, a few milliseconds each. The limit only stops one caller copying the
+    # whole index a query at a time, which the free dataset does better.
+    "company_search": (120, 60, 600),
     # The product. Only the federated mode costs anything outbound, and this is
     # deliberately loose: five requests a second sustained, per caller.
     "search_fed":     (300, 60, 600),
@@ -196,6 +199,7 @@ def check(rule: str, request) -> tuple[bool, int, dict]:
 # because a single sentence about outbound requests was wrong for `/claim`,
 # which makes none: it was refusing people with an untrue explanation.
 REASONS: dict[str, str] = {
+    "company_search": "it reads the whole company index for every request",
     "audit":          ("this endpoint fetches your domain and then queries every other "
                        "public registry about it, so one call becomes roughly twenty "
                        "five requests to other people's servers"),

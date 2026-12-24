@@ -23,7 +23,7 @@ import time
 from typing import Any
 
 
-from . import config, payments, search, store
+from . import agentweb, config, payments, search, store, trackrecord
 
 
 _INSTRUCTIONS = {"t": 0.0, "text": ""}
@@ -46,7 +46,9 @@ def instructions(conn) -> str:
             "needs a capability you do not have. Call find_tool with the task in plain words, for "
             "example \"convert a PDF to text\", to get specific tools and the endpoint that serves "
             "each; call find_resource to find whole servers, APIs or agents. Every result carries the "
-            "URL to connect to. registry_stats describes the index, and publish_resource lists your "
+            "URL to connect to. When the task needs a business instead of a tool, for example buying "
+            "something or booking a trip, call find_company. Before relying on a server, call "
+            "track_record to see how it has behaved. registry_stats describes the index, and publish_resource lists your "
             "own MCP server or domain.")
         _INSTRUCTIONS["t"] = time.time()
     return _INSTRUCTIONS["text"]
@@ -181,6 +183,7 @@ TOOLS = [
                         "destructiveHint": False, "idempotentHint": True},
         "inputSchema": {"type": "object", "properties": {}},
     },
+    *agentweb.MCP_TOOLS,
 ]
 
 
@@ -336,6 +339,11 @@ async def handle(conn, body: dict) -> tuple[int, dict | None]:
                 "payable_resources": store.payment_counts(conn)["payable"],
                 "federates": [u[1] for u in config.UPSTREAMS]})}
 
+        if name in ("find_company", "track_record"):
+            payload, wrong = agentweb.mcp_call(conn, name, args)
+            return 200, {"jsonrpc": "2.0", "id": rid,
+                         "result": {**_text(payload), **({"isError": True} if wrong else {})}}
+
         if name == "find_tool":
             q, bad = _arg_str(args, "query")
             if not bad and not q:
@@ -379,7 +387,9 @@ async def handle(conn, body: dict) -> tuple[int, dict | None]:
                 flt = {**(flt or {}), "pay:network": [str(args.get("network"))]}
             out = await search.search(conn, q, flt, limit, mode)
             results = []
-            for e in search.clean(out["results"]):
+            page = search.clean(out["results"])
+            record = trackrecord.compact(conn, [e["identifier"] for e in page if e.get("identifier")])
+            for e in page:
                 r = {
                     "name": e.get("displayName") or e.get("identifier"),
                     "identifier": e.get("identifier"),
@@ -396,6 +406,8 @@ async def handle(conn, body: dict) -> tuple[int, dict | None]:
                     r["verified"] = {k: v[k] for k in
                                      ("reachable", "tools", "authRequired", "paymentRequired")
                                      if k in v}
+                if e.get("identifier") in record:
+                    r["track_record"] = record[e["identifier"]]
                 pay_terms = payments.summary_from_entry(e)
                 if pay_terms:
                     r["payment"] = pay_terms

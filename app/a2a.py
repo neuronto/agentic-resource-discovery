@@ -24,7 +24,7 @@ import time
 import uuid
 from typing import Any
 
-from . import config, search, store
+from . import agentweb, config, search, store
 
 # The JSON-RPC binding of the spec, which is what agent frameworks and the
 # card crawlers actually speak. The proto enums (ROLE_AGENT) are accepted on
@@ -59,6 +59,18 @@ SKILLS = [
             "not a directory's summary of it."),
         "tags": ["tools", "search", "mcp", "verified"],
         "examples": ["a tool that converts currency", "which tool takes a screenshot"],
+        "inputModes": ["text/plain"],
+        "outputModes": ["text/plain", "application/json"],
+    },
+    {
+        "id": "find_company",
+        "name": "Find a company for a task",
+        "description": (
+            "Find a company that can do something for a person, among those that publish a "
+            "Personal Agent Protocol file (/.well-known/poppy.json) on their own domain, and how "
+            "an agent starts with it. Relevance only, never a trust or quality rating."),
+        "tags": ["companies", "commerce", "personal-agents", "poppy", "search"],
+        "examples": ["buy trail running shoes", "book a hotel in Portugal"],
         "inputModes": ["text/plain"],
         "outputModes": ["text/plain", "application/json"],
     },
@@ -249,6 +261,17 @@ async def handle(conn, body: dict) -> tuple[int, dict | None]:
             summary = (f"{data['entries']} entries from {data['publishers']} publishers, "
                        f"{data['verified_tools']} verified tools, federating "
                        f"{', '.join(data['federates'])}.")
+            return 200, {"jsonrpc": "2.0", "id": rid,
+                         "result": _msg(_parts(summary, data), ctx, tid)}
+
+        if skill == "find_company":
+            data, bad = agentweb.find_company({"task": q, "limit": limit})
+            if bad:
+                return _err(rid, -32602, bad)
+            hits = data["results"]
+            summary = "\n".join([f"{len(hits)} compan{'y' if len(hits) == 1 else 'ies'} for {q!r}:"]
+                                + [f"{i}. {h['name']} ({h['website']}): {(h['description'] or '')[:160]}" for i, h in enumerate(hits, 1)]
+                                ) if hits else f"No company in the index matches {q!r}."
             return 200, {"jsonrpc": "2.0", "id": rid,
                          "result": _msg(_parts(summary, data), ctx, tid)}
 

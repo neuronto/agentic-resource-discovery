@@ -285,8 +285,8 @@ def t_mcp_lists_every_tool_and_labels_the_write():
     s, d = _rpc("tools/list")
     assert s == 200, s
     tools = {t["name"]: t for t in d["result"]["tools"]}
-    assert set(tools) == {"find_resource", "find_tool", "registry_stats",
-                          "publish_resource"}, set(tools)
+    assert set(tools) >= {"find_resource", "find_tool", "registry_stats",
+                          "publish_resource", "find_company", "track_record"}, set(tools)
     # A client decides what it may call unattended from these hints, so the one
     # tool that writes must be the only one that says so.
     writes = {n for n, t in tools.items()

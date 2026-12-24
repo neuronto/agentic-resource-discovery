@@ -355,6 +355,19 @@ def local_by_keys(conn: sqlite3.Connection, keys: list[str],
     return out
 
 
+def matching_keys(conn: sqlite3.Connection, text: str, limit: int) -> list[str]:
+    """Keys of the entries that match, best first, without reading the entries themselves: facets need no more."""
+    match = _fts_query(text)
+    if not match:
+        return []
+    w = ",".join(str(x) for x in rank.FTS_WEIGHTS)
+    try:
+        return [r[0] for r in conn.execute(
+            f"SELECT key FROM entries_fts WHERE entries_fts MATCH ? ORDER BY bm25(entries_fts, {w}) LIMIT ?", (match, limit))]
+    except sqlite3.OperationalError:
+        return []
+
+
 def local_search(conn: sqlite3.Connection, text: str, flt: dict | None,
                  limit: int, owner_domain: str | None = None) -> list[dict]:
     """BM25 over our own index, field-weighted, liveness-adjusted.

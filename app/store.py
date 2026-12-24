@@ -61,6 +61,7 @@ CREATE INDEX IF NOT EXISTS idx_entries_first_seen ON entries(first_seen);
 -- 2026-12-10: the submission listing check looked up
 -- url and owner_domain on every submission; without these it scanned entries.
 CREATE INDEX IF NOT EXISTS idx_entries_url ON entries(url);
+CREATE INDEX IF NOT EXISTS idx_entries_facets ON entries(key, type_raw, type_family, publisher);
 -- idx_entries_owner_domain is created in init(), after _ADD_COLUMNS adds the column.
 
 -- Separate columns so rank.py can weight them independently. An entry is found

@@ -316,6 +316,46 @@ available to agents as the MCP tool `find_tool`, alongside `find_resource`,
 one declaring `readOnlyHint: false`, so a client can tell from the tool list alone which
 call has an effect.
 
+## Finding a company instead of a tool
+
+Some tasks need a business: buy a pair of shoes, book a room, open an account. Companies that
+want to be served by personal agents publish `/.well-known/poppy.json`, the file defined by the
+[Personal Agent Protocol](https://github.com/personal-agent-protocol/personal-agent-protocol).
+The protocol leaves finding the company to search, and this registry answers that question.
+
+```bash
+curl https://neuronto.com/companies/search -H "content-type: application/json" \
+  -d '{"task": "buy running shoes", "country": "DE", "can": ["api"]}'
+```
+
+The same search is the MCP tool `find_company` and an A2A skill. Each result says how an agent
+starts: a conversation endpoint, an API or MCP server, a browser session, or the website. A file
+that names a different domain than the one serving it is left out, as the protocol requires.
+`match` says how much of the task the company's own text covers, from 0 to 1. It is relevance only.
+
+The code is `app/companies.py`. `python -m app.companies build` turns the files a crawler
+collected into one read-only database, which replaces the old one in a single step.
+
+## What happened with a resource so far
+
+A listing says a server exists. Before an agent relies on it, two more things matter: does it
+keep answering, and do its tools stay the same.
+
+```bash
+curl "https://neuronto.com/track-record?resource=https://example.com/mcp"
+curl "https://neuronto.com/changes.json?server=https://example.com/mcp"
+```
+
+`track-record` (MCP tool `track_record`) gives the checks answered out of the checks made, since
+when, and how often the tools changed. `changes.json` lists each difference between two readings
+of a server's `tools/list`, with both dates, and marks the breaking ones: a tool is gone, an input
+became required, an input is gone, or an input changed type. A server that did not answer
+produces no change. Everything is a count with its dates. There is no score, because a score can
+be bought, farmed or misread as a safety rating.
+
+The code is `app/changes.py` and `app/trackrecord.py`. Feed the record with
+`python -m app.changes delta <delta.db>` or `python -m app.changes snapshot <tools.jsonl.gz>`.
+
 ## Measuring whether any of this works
 
 `GET /bench` publishes ARD-Bench, a head to head retrieval measurement across the public

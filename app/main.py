@@ -43,6 +43,7 @@ from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
 from . import (a2a, adoption, audit, badge, bench, config, directory, embed, events,
                federation, ingest, liveness, limits, publisher, reliability,
                pagecache, resolve, safety, search, state, store, submissions, tools_index)
+from . import agentweb
 from .normalize import media_family
 
 app = FastAPI(title="Neuronto ARD Registry: Agentic Resource Discovery (ARD) Index", version="1.0.0",
@@ -125,7 +126,7 @@ app.add_middleware(_NoSharedCacheWhenNegotiated)
 # Done as middleware rather than per route so that a route added later is not
 # silently unlimited because somebody forgot a decorator. Two rules cannot be
 # decided from the path alone, `/search` (only the federated mode goes outbound)
-# and `/mcp` (only one of its four tools writes), so those are applied at their
+# and `/mcp` (only one of its tools writes), so those are applied at their
 # call sites where the body is already parsed.
 _LIMITED: dict[tuple[str, str], str] = {
     ("POST", "/audit"):           "audit",
@@ -135,6 +136,7 @@ _LIMITED: dict[tuple[str, str], str] = {
     ("POST", "/claim/verify"):    "claim_verify",
     ("POST", "/private/entries"): "private_write",
     ("DELETE", "/private/entries"): "private_write",
+    ("POST", "/companies/search"): "company_search",
 }
 
 
@@ -810,6 +812,26 @@ _EXPLORE_SCHEMA = {
                     "resultType": {"facets": [{"field": "type", "limit": 20}, "publisher"]}}}}}}}
 
 
+
+def _facet_counts(conn, col: str, keys) -> list:
+    """How often each value of a column occurs, most frequent first, over the whole index or over some entries only.
+    Rows are wide, so with a query only the matched ones are read, by key."""
+    counts: dict[str, int] = {}
+    if keys is None:
+        rows = conn.execute(f"SELECT {col} AS v FROM entries WHERE {col} IS NOT NULL")
+    else:
+        ks = list(keys)
+        rows = (r for i in range(0, len(ks), 500) for r in conn.execute(
+            f"SELECT {col} AS v FROM entries WHERE {col} IS NOT NULL AND key IN ({','.join('?' * len(ks[i:i + 500]))})", ks[i:i + 500]))
+    for r in rows:
+        v = r["v"]
+        vals = json.loads(v) if col in ("tags", "capabilities", "sources") else v.split(",") if col in ("pay_protocols", "pay_networks") else [v]
+        for x in vals:
+            if x:
+                counts[str(x)] = counts.get(str(x), 0) + 1
+    return sorted(counts.items(), key=lambda kv: -kv[1])
+
+
 @app.post("/explore", openapi_extra=_EXPLORE_SCHEMA)
 def explore_endpoint(body: dict) -> JSONResponse:
     """POST /explore - optional introspection over facets (§5.3.3).
@@ -832,7 +854,7 @@ def explore_endpoint(body: dict) -> JSONResponse:
     conn = db()
     keys = None
     if q.strip():
-        keys = {e["_key"] for e in search.local_search(conn, q, None, 5000)}
+        keys = set(search.matching_keys(conn, q, 5000))
 
     COLUMN = {"type": "type_raw", "type_family": "type_family",
               "publisher": "publisher", "host": "publisher", "source": "sources",
@@ -856,24 +878,11 @@ def explore_endpoint(body: dict) -> JSONResponse:
         col = COLUMN.get(field)
         if not col:
             continue
-        counts: dict[str, int] = {}
-        for r in conn.execute(f"SELECT key, {col} AS v FROM entries"):
-            if keys is not None and r["key"] not in keys:
-                continue
-            v = r["v"]
-            if v is None:
-                continue
-            if col in ("tags", "capabilities", "sources"):
-                vals = json.loads(v)
-            elif col in ("pay_protocols", "pay_networks"):
-                vals = v.split(",")
-            else:
-                vals = [v]
-            for x in vals:
-                if x:
-                    counts[str(x)] = counts.get(str(x), 0) + 1
-        out[field] = {"buckets": [{"value": k, "count": n} for k, n in
-                                  sorted(counts.items(), key=lambda kv: -kv[1])[:limit]]}
+        if keys is None:                         # the whole index: counted behind the request, served from the last count
+            ranked = pagecache.cached_value(f"explore:{col}", 86400, lambda col=col: _facet_counts(db(), col, None)[:1000])
+        else:
+            ranked = _facet_counts(conn, col, keys)
+        out[field] = {"buckets": [{"value": k, "count": n} for k, n in ranked[:limit]]}
     return JSONResponse({"resultType": "facets", "facets": out})
 
 
@@ -994,7 +1003,7 @@ def _manifest() -> dict:
             "url": f"{B}/.well-known/mcp/server-card.json",
             "description": ("The same federated discovery as an MCP server, so an agent can "
                             "search every ARD registry from the tool interface it already speaks."),
-            "capabilities": ["find_resource", "registry_stats"],
+            "capabilities": ["find_resource", "find_tool", "find_company", "track_record", "registry_stats"],
             # This entry IS a callable tool, so its queries describe the tool a
             # client is looking for, not the resources it will go and find.
             "representativeQueries": [
@@ -1143,7 +1152,8 @@ registry at once, fused into one ranking.
 Three interfaces, same index. Pick whichever you already speak.
 
 - MCP (streamable HTTP): POST {B}/mcp
-  Tools: find_resource, find_tool, registry_stats, publish_resource.
+  Tools: find_resource, find_tool, find_company, track_record, registry_stats,
+  publish_resource.
   GET on this endpoint answers 405: there is no server-initiated stream,
   every tool answers inside the request that asked.
 - A2A (JSON-RPC): POST {B}/a2a, card at {B}/.well-known/agent-card.json
@@ -1152,6 +1162,18 @@ Three interfaces, same index. Pick whichever you already speak.
   Only what you can pay for, under a price: add "filter": {{"pay:protocol": ["x402"],
   "maxPricePerCall": 0.01}} inside query. Terms come from the publisher's manifest or
   the endpoint's own 402. You pay the provider directly, never this registry.
+
+## Find a company, not a tool
+
+- MCP find_company, or POST {B}/companies/search with {{"task": "buy running shoes", "country": "DE"}}
+  Companies that publish a Personal Agent Protocol file (/.well-known/poppy.json) on
+  their own domain, with the endpoint, API or website an agent starts from.
+
+## Before you rely on something
+
+- MCP track_record, or GET {B}/track-record?resource=<identifier, endpoint or domain>
+  How many of our checks it answered and since when, and how its tools changed.
+- GET {B}/changes.json?server=<endpoint> for every change we saw, breaking ones marked.
 
 ## Publish yourself
 
@@ -1227,6 +1249,10 @@ to respond. Refreshed continuously.
 - POST {B}/explore   facet counts over the index
 - GET  {B}/agents    deterministic paginated listing
 - POST {B}/mcp       the same search as an MCP tool
+- POST {B}/companies/search   {{"task":"buy running shoes","country":"DE"}}: companies that
+  publish a Personal Agent Protocol file (/.well-known/poppy.json), and how an agent starts with each
+- GET  {B}/track-record?resource=   what we observed about a resource over time: checks answered, tools changed
+- GET  {B}/changes.json   how often MCP tools change, the newest changes, or one server's history with ?server=
 - GET  {B}/v0.1/servers   the MCP Registry v0.1 read API, so an MCP host can use this
   index as its server gallery: set the host's registry URL to {B}, or to
   {B}/verified for only the servers whose endpoint answered a handshake.
@@ -1419,7 +1445,7 @@ def home(request: Request):
 @app.post("/mcp", include_in_schema=False)
 async def mcp_endpoint(body: dict, request: Request) -> Response:
     from .mcp import handle
-    # Three of the four tools are local reads. `publish_resource` makes an
+    # The other tools are local reads. `publish_resource` makes an
     # outbound call, so it carries the same allowance as the HTTP submit route
     # it delegates to; limiting the whole endpoint would throttle search for no
     # reason. Checked here because the tool name is only known from the body.
@@ -2019,6 +2045,10 @@ async def private_delete(body: dict, request: Request) -> JSONResponse:
     return JSONResponse({"status": "deleted" if gone else "not_found",
                          "owner": owner, "private_entries": store.private_count(conn, owner)},
                         status_code=200 if gone else 404)
+
+
+# Company search, the change record of tools and the track record of resources (app/agentweb.py).
+agentweb.register(app, db)
 
 
 # The commercial layer, if this deployment has one. It is a separate package that
