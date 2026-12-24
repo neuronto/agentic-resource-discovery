@@ -1108,7 +1108,7 @@ def robots():
     # /monitoring and /checkout take ?domain=, so every one of the ~180k indexed
     # hosts is a distinct crawlable URL rendering a dynamic page. Crawlers walked
     # all of them (2026-11-01, -02, -06); the pages are offers, not content.
-    lines = ["User-agent: *", "Allow: /", "Disallow: /monitoring", "Disallow: /checkout", ""]
+    lines = ["User-agent: *", "Allow: /", "Disallow: /monitoring", "Disallow: /checkout", "Disallow: /pay/", ""]
     for ua in social:
         lines += [f"User-agent: {ua}", "Allow: /", ""]
     if any(getattr(r, "path", None) == "/sitemap.xml" for r in app.router.routes):
