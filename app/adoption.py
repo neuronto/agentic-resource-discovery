@@ -108,7 +108,8 @@ def report(conn) -> dict:
     # Crawl-wide: hosts we visited, and how many carried a manifest. crawl_seen
     # records every domain the crawler resolved; `entries > 0` means we parsed a
     # manifest there.
-    tot = conn.execute("SELECT COUNT(*) FROM crawl_seen").fetchone()[0]
+    from . import store
+    tot = store.domains_asked(conn)
     with_m = conn.execute(
         "SELECT COUNT(*) FROM crawl_seen WHERE entries > 0").fetchone()[0]
 

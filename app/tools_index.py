@@ -295,15 +295,16 @@ def search_tools(conn, text: str, limit: int = 20) -> list[dict]:
     if not match:
         return []
     try:
+        # Rank first, then join: sorting tens of thousands of matches with their text attached took 10 s and more.
         rows = conn.execute(
             """SELECT t.entry_key, t.name, t.title, t.description, t.input_schema,
                       e.display_name, e.url, e.identifier, e.live, e.pay_terms,
-                      bm25(tools_fts, 8.0, 4.0, 2.0) AS bm
-               FROM tools_fts
-               JOIN tools t ON t.id = tools_fts.tool_id
+                      f.bm AS bm
+               FROM (SELECT rowid AS id, bm25(tools_fts, 8.0, 4.0, 2.0) AS bm FROM tools_fts
+                     WHERE tools_fts MATCH ? ORDER BY bm LIMIT ?) AS f
+               JOIN tools t ON t.id = f.id
                JOIN entries e ON e.key = t.entry_key
-               WHERE tools_fts MATCH ?
-               ORDER BY bm LIMIT ?""", (match, max(limit * 4, 40))).fetchall()
+               ORDER BY f.bm""", (match, max(limit * 4, 40))).fetchall()
     except Exception:
         return []
 

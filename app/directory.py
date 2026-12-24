@@ -445,12 +445,15 @@ def publisher_basis(conn: sqlite3.Connection, host: str) -> str | None:
     """
     h = (host or "").lower()
     global _pubset, _mcpset
-    if _pubset is None:
-        _pubset = {p["publisher"].lower() for p in publisher_list(conn)}
-    if h in _pubset:
+    # Built aside and swapped in whole: an ingest may drop either cache while another request fills it.
+    pubs = _pubset
+    if pubs is None:
+        pubs = _pubset = {p["publisher"].lower() for p in publisher_list(conn)}
+    if h in pubs:
         return "manifest"
-    if _mcpset is None:
-        _mcpset = {}
+    seen = _mcpset
+    if seen is None:
+        seen = {}
         for pub, tools, st in conn.execute(
             """SELECT publisher, MAX(COALESCE(mcp_tools, 0)),
                       GROUP_CONCAT(DISTINCT mcp_status)
@@ -462,8 +465,9 @@ def publisher_basis(conn: sqlite3.Connection, host: str) -> str | None:
                 continue
             # tools we actually enumerated beats an endpoint that only told us
             # it wants credentials, when a publisher has both.
-            _mcpset[pub.lower()] = "mcp" if (tools or 0) > 0 else "auth"
-    return _mcpset.get(h)
+            seen[pub.lower()] = "mcp" if (tools or 0) > 0 else "auth"
+        _mcpset = seen
+    return seen.get(h)
 
 
 def publisher_ok(conn: sqlite3.Connection, host: str) -> bool:

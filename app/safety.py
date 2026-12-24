@@ -34,6 +34,7 @@ Nothing here is a verdict. A flag means *a human should read this line*.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import time
@@ -300,3 +301,34 @@ def for_entry(conn: sqlite3.Connection, key: str) -> dict:
     return {"entry": key, "findings": out,
             "note": ("a finding means a human should read that line. It is not a "
                      "verdict, a score or a security audit.")}
+
+
+# The scan reads every tool description we hold. Inside the web process it held up every other
+# request for minutes, so the job that changes the tools runs it and leaves the answer in a file.
+def report_path() -> str:
+    from . import config
+    return os.path.join(os.path.dirname(os.path.abspath(str(config.DB_PATH))), "tool_safety.json")
+
+
+def published() -> dict | None:
+    try:
+        with open(report_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def main() -> int:
+    """python -m app.safety     scan the index and publish the report"""
+    from . import config
+    conn = sqlite3.connect(f"file:{config.DB_PATH}?mode=ro", uri=True)
+    rep, path = scan_corpus(conn), report_path()
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(rep, f, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+    print({k: v for k, v in rep.items() if isinstance(v, (int, float))})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

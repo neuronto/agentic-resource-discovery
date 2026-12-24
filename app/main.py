@@ -637,9 +637,9 @@ async def search_endpoint(body: dict, request: Request) -> JSONResponse:
         except ValueError:
             budget_ms = None
     # One more than the page, so we know whether another page exists.
-    out = await search.search(conn, text, flt, offset + page_size + 1, mode, owner_domain=owner,
+    out = await search.search(conn, text, flt, offset + page_size, mode, owner_domain=owner,
                               budget_ms=budget_ms)
-    more = len(out["results"]) > offset + page_size
+    more = out["_more"] and offset + 2 * page_size <= config.SEARCH_DEPTH_MAX   # never a token we would refuse
     out["results"] = out["results"][offset:offset + page_size]
     took = int((time.perf_counter() - t0) * 1000)
     fed_ok = sum(1 for f in (out.get("_federated") or []) if f.get("ok"))
@@ -2353,7 +2353,7 @@ def tool_safety(request: Request, entry: str = Query("", max_length=400)):
     """
     if entry:
         return JSONResponse(safety.for_entry(db(), entry))
-    rep = pagecache.cached("tool-safety", 3600, lambda: safety.scan_corpus(db()))
+    rep = safety.published() or pagecache.cached("tool-safety", 86400, lambda: safety.scan_corpus(db()))
     return JSONResponse(rep, headers={"Cache-Control": "public, max-age=3600"})
 
 

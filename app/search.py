@@ -487,9 +487,38 @@ def _attach_verification(entry: dict, row: sqlite3.Row) -> None:
     entry["verification"] = v
 
 
+# The ranking depends on how many results it is asked for (candidates per leg, and which
+# entries are protected on the page). Asking for exactly the caller's page therefore gave every
+# page size its own order: page two of three results repeated page one and skipped others.
+_STEPS = (10, 50)
+
+
 async def search(conn: sqlite3.Connection, text: str, flt: dict | None,
                  page_size: int, mode: str, use_dense: bool | None = None,
                  owner_domain: str | None = None, budget_ms: int | None = None) -> dict:
+    """The first `page_size` results of one list that is the same for every page size.
+
+    The list is built in fixed steps: the answer for a short page first, then whatever a
+    deeper search adds behind it. A shorter request is always a prefix of a longer one.
+    """
+    out = None
+    for step in (*_STEPS, config.SEARCH_DEPTH_MAX):
+        got = await _search(conn, text, flt, step, mode, use_dense, owner_domain, budget_ms)
+        if out is None:
+            out = got
+        else:
+            seen = {r.get("_key") or r.get("identifier") for r in out["results"]}
+            out["results"] += [r for r in got["results"] if (r.get("_key") or r.get("identifier")) not in seen]
+        if len(out["results"]) >= page_size or len(got["results"]) < step:
+            break
+    out["_more"] = len(out["results"]) > page_size or (len(got["results"]) >= step and got["_pool"] > step)
+    out["results"] = out["results"][:page_size]
+    return out
+
+
+async def _search(conn: sqlite3.Connection, text: str, flt: dict | None,
+                  page_size: int, mode: str, use_dense: bool | None = None,
+                  owner_domain: str | None = None, budget_ms: int | None = None) -> dict:
     """Run a search in the requested federation mode (§5.4).
 
     `none`       our index only, lexical only. The fast path, tens of ms.
@@ -548,7 +577,7 @@ async def search(conn: sqlite3.Connection, text: str, flt: dict | None,
 
     if mode in ("none", "referrals"):
         local_fused = _fuse_local(local, tool_order, by_key, page_size, tool_w, name_order)
-        out = {"results": local_fused, "_federated": [], "_dense": None}
+        out = {"results": local_fused, "_federated": [], "_dense": None, "_pool": len(by_key)}
         if mode == "referrals":
             out["referrals"] = federation.referral_entries()
         return out
@@ -557,7 +586,7 @@ async def search(conn: sqlite3.Connection, text: str, flt: dict | None,
     local_fused = _fuse_local(local, tool_order, by_key, page_size, tool_w, name_order)
     cov = query_match(text, local_fused)["coverage"] if local_fused else 0.0
     if cov >= rank.FEDERATE_BELOW_COVERAGE and budget_ms is None:
-        return {"results": local_fused, "_federated": [], "_dense": None,
+        return {"results": local_fused, "_federated": [], "_dense": None, "_pool": len(by_key),
                 "_gate": {"federated": False, "coverage": cov}}
 
     # Not confident: ask the other legs, launched together so the dense leg is
@@ -685,7 +714,7 @@ async def search(conn: sqlite3.Connection, text: str, flt: dict | None,
         results.append(e)
     results.sort(key=lambda x: -x["score"])
     return {"results": protect_lexical(diversify(results, page_size)[:page_size], local, by_key),
-            "_federated": ups,
+            "_federated": ups, "_pool": len(by_key),
             "_dense": {"state": dense_state, "candidates": len(dense_order)},
             "_gate": {"federated": True, "coverage": cov}}
 

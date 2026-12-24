@@ -1454,6 +1454,14 @@ def compute_daily_series(conn: sqlite3.Connection, days: int = 30) -> dict:
     }
 
 
+def domains_asked(conn) -> int:
+    """How many domains we asked for a manifest. A full sweep keeps only the ones that had
+    one and leaves the number it asked in `index_stats`, so a share has its true denominator."""
+    n = conn.execute("SELECT COUNT(*) FROM crawl_seen").fetchone()[0]
+    r = conn.execute("SELECT data FROM index_stats WHERE grp='sweep_asked'").fetchone()
+    return max(n, int(json.loads(r[0])["domains"])) if r else n
+
+
 def compute_manifest_adoption(conn) -> dict:
     """Domains serving a well-known manifest, and the path they serve it at.
 
@@ -1465,7 +1473,7 @@ def compute_manifest_adoption(conn) -> dict:
 
     Three aggregates over `crawl_seen`, which is small next to `entries`.
     """
-    crawled = conn.execute("SELECT COUNT(*) FROM crawl_seen").fetchone()[0]
+    crawled = domains_asked(conn)
     found = conn.execute("SELECT COUNT(*) FROM crawl_seen WHERE status='found'").fetchone()[0]
     by_path = {p: n for p, n in conn.execute(
         "SELECT manifest_path, COUNT(*) FROM crawl_seen "
@@ -1632,7 +1640,7 @@ def compute_ard_publisher_counts(conn: sqlite3.Connection) -> dict:
         "publishers_indexed": indexed,
         "hosts_serving_no_indexed_resource": hosts - indexed,
         "by_path": by_path,
-        "domains_crawled": conn.execute("SELECT COUNT(*) FROM crawl_seen").fetchone()[0],
+        "domains_crawled": domains_asked(conn),
         "definitions": {
             "manifest_hosts": "hosts where we fetched a manifest that parsed",
             "publishers_indexed": ("publishers we hold entries for whose manifest we "

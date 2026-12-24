@@ -256,6 +256,7 @@ def record(c: sqlite3.Connection, url: str, tools: dict | None, ts: int, key: st
     return rows
 
 
+SAME_READING = 12 * 3600
 _HOST = re.compile(r"https?://([A-Za-z0-9][A-Za-z0-9.-]{2,120})")
 
 
@@ -272,7 +273,7 @@ def record_skill(c: sqlite3.Connection, url: str, key: str, name: str, sha: str,
                         (url, key, scrub(name)[:200], host_of(url), ts, ts)).lastrowid
         c.execute("INSERT INTO tools_now VALUES(?,?,?,?,?)", (sid, "SKILL.md", body, _z(json.dumps(now)), ts))
         return False
-    if s["last_read"] >= ts:
+    if ts - s["last_read"] < SAME_READING:      # listed twice in one pass: one reading, not two
         return False
     old = c.execute("SELECT description, contract FROM tools_now WHERE server_id=?", (s["id"],)).fetchone()
     was = json.loads(_uz(old["contract"])) if old else {}
