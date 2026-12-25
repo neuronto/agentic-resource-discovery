@@ -43,6 +43,7 @@ r = co.search("buy running shoes in Germany"); assert names(r)[0] == "runfast.de
 assert names(co.search("running shoes", country="US"))[0] == "shoes.com"
 assert names(co.search("running shoes", can=["api"])) == ["runfast.de"]
 assert names(co.search("open an account for my business"))[0] == "bank.com"
+r = co.search("running shoes in Japan"); assert r["results"] and "known to be in JP" in r["note"], r
 assert names(co.search("book a flight to space")) == [], "no shared words, no result"
 assert co.search("zzzz")["results"] == [] and co.search('" OR * ( -')["results"] == [], "query syntax is text"
 assert co.place_in("shoes for us in winter")[0] == "", "'us' in a sentence is not a country"

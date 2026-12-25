@@ -478,6 +478,8 @@ def search(task: str, country: str = "", can: list[str] | None = None, category:
             break
     missing = [t for t in terms if not match[t]]
     note = {} if out else {"note": "no company in the index covers enough of this task; nothing is better than a wrong company"}
+    if cc and out and not any(x.get("inCountry") for x in out):
+        note = {"note": f"none of these companies is known to be in {cc}; ask whether they serve it"}
     return {"task": task, "country": cc or None, "results": out, **note, **({"wordsNotFound": missing} if missing else {})}
 
 
