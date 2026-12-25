@@ -431,7 +431,7 @@ def _why_ahead(e: dict) -> str:
     return "; ".join(bits) or "a closer text match on this query"
 
 
-def competition(conn, domain: str, manifest: dict | None,
+async def competition(conn, domain: str, manifest: dict | None,
                 queries: list[str] | None = None) -> dict:
     """For the publisher's own stated queries, who is beating them, and why.
 
@@ -476,7 +476,8 @@ def competition(conn, domain: str, manifest: dict | None,
     dom = domain.lower()
     rows = []
     for q in qs:
-        hits = _search.local_search(conn, q, None, 10)
+        # The search an agent gets, every leg of it: the lexical leg alone gave other ranks.
+        hits = (await _search.search(conn, q, None, 10, "none"))["results"]
         rank_of, ahead = None, []
         for i, e in enumerate(hits, 1):
             mine = (e.get("url") or "").lower().find("//" + dom) >= 0 \

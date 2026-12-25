@@ -498,6 +498,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # (2026-12-12). The map is filled once by scripts/build_fts_map.py, which then sets
     # `fts_map_complete`; until that flag is set a miss still falls back to the old scan.
     conn.execute("CREATE TABLE IF NOT EXISTS entries_fts_map(key TEXT PRIMARY KEY, rid INTEGER NOT NULL)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_fts_map_rid ON entries_fts_map(rid, key)")
     conn.execute("CREATE TABLE IF NOT EXISTS store_flags(name TEXT PRIMARY KEY, value TEXT)")
 
     cols = [r["name"] for r in conn.execute("PRAGMA table_info(entries_fts)")]
@@ -883,6 +884,7 @@ def build_fts_map(conn: sqlite3.Connection) -> dict:
     range), drops map rows whose FTS row is gone, and checks the counts.
     Run it after every process that writes entries_fts runs code that maintains the map."""
     conn.execute("CREATE TABLE IF NOT EXISTS entries_fts_map(key TEXT PRIMARY KEY, rid INTEGER NOT NULL)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_fts_map_rid ON entries_fts_map(rid, key)")
     conn.execute("CREATE TABLE IF NOT EXISTS store_flags(name TEXT PRIMARY KEY, value TEXT)")
     conn.commit()
     rows = conn.execute("SELECT id, c0 FROM entries_fts_content").fetchall()

@@ -362,7 +362,16 @@ def matching_keys(conn: sqlite3.Connection, text: str, limit: int) -> list[str]:
         return []
     w = ",".join(str(x) for x in rank.FTS_WEIGHTS)
     try:
-        return [r[0] for r in conn.execute(
+        ids = [r[0] for r in conn.execute(
+            f"SELECT rowid FROM entries_fts WHERE entries_fts MATCH ? ORDER BY bm25(entries_fts, {w}) LIMIT ?", (match, limit))]
+        # The key sits in the wide full-text row: reading it there took seconds for a few thousand matches.
+        key = {}
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            key.update(conn.execute(f"SELECT rid, key FROM entries_fts_map WHERE rid IN ({','.join('?' * len(part))})", part).fetchall())
+        if len(key) == len(ids):
+            return [key[i] for i in ids]
+        return [r[0] for r in conn.execute(                      # a map that is not complete yet
             f"SELECT key FROM entries_fts WHERE entries_fts MATCH ? ORDER BY bm25(entries_fts, {w}) LIMIT ?", (match, limit))]
     except sqlite3.OperationalError:
         return []

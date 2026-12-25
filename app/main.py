@@ -205,6 +205,13 @@ def _warm_all() -> None:
                 directory.published(db(), refresh=False)
         except Exception:
             pass
+        # /explore counts the whole index; a caller with a five second limit must not be the first to ask.
+        for col in sorted(set(_FACET_COLUMN.values())):
+            try:
+                if pagecache.warm_value(f"explore:{col}", 86400, lambda col=col: _facet_counts(db(), col, None)[:1000]):
+                    built += 1
+            except Exception:
+                continue
         for key, ttl, build in _warmable():
             try:
                 if pagecache.warm(key, ttl, build):
@@ -813,6 +820,12 @@ _EXPLORE_SCHEMA = {
 
 
 
+_FACET_COLUMN = {"type": "type_raw", "type_family": "type_family",
+                 "publisher": "publisher", "host": "publisher", "source": "sources",
+                 "tags": "tags", "capabilities": "capabilities",
+                 "pay:protocol": "pay_protocols", "pay:network": "pay_networks"}
+
+
 def _facet_counts(conn, col: str, keys) -> list:
     """How often each value of a column occurs, most frequent first, over the whole index or over some entries only.
     Rows are wide, so with a query only the matched ones are read, by key."""
@@ -856,10 +869,6 @@ def explore_endpoint(body: dict) -> JSONResponse:
     if q.strip():
         keys = set(search.matching_keys(conn, q, 5000))
 
-    COLUMN = {"type": "type_raw", "type_family": "type_family",
-              "publisher": "publisher", "host": "publisher", "source": "sources",
-              "tags": "tags", "capabilities": "capabilities",
-              "pay:protocol": "pay_protocols", "pay:network": "pay_networks"}
     out: dict[str, Any] = {}
     if not isinstance(facets, list):
         facets = [facets]
@@ -875,7 +884,7 @@ def explore_endpoint(body: dict) -> JSONResponse:
             field, limit = f.get("field"), int(f.get("limit") or 50)
         else:
             continue
-        col = COLUMN.get(field)
+        col = _FACET_COLUMN.get(field)
         if not col:
             continue
         if keys is None:                         # the whole index: counted behind the request, served from the last count
@@ -1615,7 +1624,7 @@ async def audit_endpoint(body: dict) -> JSONResponse:
     try:
         man_ = report.get("_manifest") or None
         qs_ = audit.queries_for(man_, report["domain"])
-        comp = audit.competition(conn, report["domain"], man_, queries=qs_)
+        comp = await audit.competition(conn, report["domain"], man_, queries=qs_)
         report["competition"] = comp
         # Our own row in `coverage` was a presence flag (0 or 1) sitting in a
         # column where every other registry reports how many of the same queries
