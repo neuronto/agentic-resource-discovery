@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 
@@ -55,6 +56,7 @@ SET = os.path.join(ROOT, "bench", "declared-v1.json")
 BASELINE = os.path.join(ROOT, "bench", "baseline.json")
 EXIT_REGRESSION = 1     # a measured drop against the pinned baseline
 EXIT_INSTRUMENT = 3     # the measurement itself could not be trusted
+_METADATA = re.compile(r":(?:llms(?:-txt|-full)?|sitemap|full-text)$|:feed:", re.I)
 TOLERANCE = 0.02     # two points of recall or MRR; below that is noise at n=106
 
 
@@ -62,6 +64,12 @@ async def measure() -> dict:
     ev = load(SET)
     tasks = [t for t in ev["tasks"] if t["split"] == "holdout"]
     conn = store.tls_conn()
+    # Site-metadata files (llms.txt, feeds, sitemaps) are no longer indexed, on purpose, since
+    # 2026-12-11. A target of that kind that is gone is a decision, not a retrieval miss. Any other
+    # missing target still counts as a miss. The public benchmark keeps all its tasks.
+    retired = [t for t in tasks if _METADATA.search(t["key"]) and
+               not conn.execute("SELECT 1 FROM entries WHERE key=?", (t["key"],)).fetchone()]
+    tasks = [t for t in tasks if t not in retired]
     hits, rr, errors, lat = 0, 0.0, 0, []
     for t in tasks:
         t0 = time.perf_counter()
@@ -123,7 +131,7 @@ async def measure() -> dict:
     lat.sort()
     return {
         "set": os.path.basename(SET), "set_sha256": ev["sha256"],
-        "holdout_n": n,
+        "holdout_n": n, "holdout_retired": len(retired),
         "recall@10": round(hits / n, 4) if n else 0.0,
         "mrr": round(rr / n, 4) if n else 0.0,
         "name_n": n_n,

@@ -268,6 +268,22 @@ _CRAWLER_TYPES = {"text/llms.txt", "application/rss+xml", "application/atom+xml"
                   "application/opensearchdescription+xml"}
 
 
+def embedded_endpoint(e: dict) -> str | None:
+    """The address inside a card that an entry carries in `data` instead of `url` (ARD allows either).
+
+    An MCP server card names it in `remotes[].url`, an A2A agent card in `url`. Without this such an
+    entry was kept but nobody could connect to it.
+    """
+    d = e.get("data")
+    if not isinstance(d, dict) or media_family(e.get("type") or e.get("mediaType")) not in ("mcp-server", "a2a-agent"):
+        return None
+    remotes = d.get("remotes") if isinstance(d.get("remotes"), list) else []
+    for u in [r.get("url") for r in remotes if isinstance(r, dict)] + [d.get("url")]:
+        if isinstance(u, str) and u.startswith(("https://", "http://")):
+            return u
+    return None
+
+
 def is_crawler_file(url: object, media_type: object = None) -> bool:
     """True for site-metadata files that are not agent resources (see above)."""
     try:

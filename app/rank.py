@@ -13,21 +13,22 @@ registry produced, which is the part they are each competent about.
 """
 from __future__ import annotations
 
+import re
 from typing import Iterable, Sequence
 
 from . import config
 
 # Field weights for bm25(). FTS5 wants one weight per indexed column, in
-# declaration order: display_name, description, rep_queries, tags, capabilities,
-# tool_text.
-# `rep_queries` is weighted highest on purpose, the spec calls it "the signal a
-# registry builds its semantic index from", and it is the publisher stating in
-# the user's own words what they should be found for.
-# `tool_text` sits just under it: the verified tool names read off the running
-# server are evidence rather than prose, but they are terse and machine-shaped
-# (`extract_pdf_text`), so they must not outrank the sentence a person wrote
-# about what the thing is for.
-FTS_WEIGHTS = (6.0, 2.0, 9.0, 3.0, 4.0, 7.0)
+# declaration order, and it counts the UNINDEXED ones too: the leading 0 is `key`.
+# Until 2026-12-28 it was missing, so each weight applied one column to the left of the field it
+# was meant for. Re-measured with the columns right: the numbers that had been in effect find
+# publishers' own queries better than the ones intended, so they stay, now written where they apply.
+# Order: key, display_name, description, rep_queries, tags, capabilities, tool_text.
+FTS_WEIGHTS = (0.0, 2.0, 9.0, 3.0, 4.0, 7.0, 1.0)
+
+# tools_fts: tool_id, entry_key (both UNINDEXED), name, title, description. A tool's name says
+# what it does; its description also says what else it touches.
+TOOL_FTS_WEIGHTS = (0.0, 0.0, 2.0, 1.0, 1.0)
 
 # How hard to stretch relative relevance across the 0-100 range. Below 1.0 the
 # curve lifts mid-ranked results away from the floor, so a genuinely relevant
@@ -53,7 +54,8 @@ _FLOOR = 4
 #   2.0 / 2.0        0.209 / 0.087                     6/15   (before)
 #   1.0 / 1.0        0.919 / 0.454                     4/15   (a flat cut costs the battery)
 #   2.0 / 0.0        0.930 / 0.811                     6/15   (chosen)
-TOOL_LEG_WEIGHT = 2.0         # a phrase or conjunction matched a tool
+# 2026-12-28: strict 2.0 -> 1.0, because the tool's name now carries the evidence (below).
+TOOL_LEG_WEIGHT = 1.0         # a phrase or conjunction matched a tool
 TOOL_LEG_LOOSE_WEIGHT = 0.0   # only the OR fallback matched: not evidence
 
 # The lexical leg's first LEXICAL_KEEP results always stay on the page (search.protect_lexical).
@@ -101,6 +103,51 @@ FEDERATE_BELOW_COVERAGE = 0.75
 #   2.0      1.000 / 0.927          0.942 / 0.830         6/15   (chosen: smallest at full recall)
 #   3.0      1.000 / 0.939          0.942 / 0.830         6/15
 NAME_LEG_WEIGHT = 2.0
+
+
+# ── What the matched tool is CALLED (2026-12-28) ─────────────────────────────
+# A tool whose description merely contains every word of the request is weak evidence:
+# "charge a credit card" matched `topup_credits`, a service's own billing. A tool whose name
+# carries those words is strong evidence. So the fused score is multiplied by
+#   1 + TOOL_NAME_BOOST * (share of the request's words in the matched tool's name)
+# An entry whose own name holds the whole request gets the full boost too.
+# Chosen on the tune half of 120 everyday tasks, every result judged for fit once by a model that did
+# not see which ranking it came from, with publishers' own queries and name queries as second and
+# third objectives. Results in the top five that do the job, tune half: 61.0% -> 69.7%.
+# A bonus for the words of the description was tried as well and made it worse.
+TOOL_NAME_BOOST = 3.0
+
+_WORD = re.compile(r"[a-z0-9]+")
+_CAMEL = re.compile(r"([a-z])([A-Z])")
+_FILLER = frozenset("a an and are as at be by can do for from get how i in is it me my of on or that the to up what "
+                    "when which with you your our find look into two several right now going whole one new".split())
+
+
+def _stem(w: str) -> str:
+    for s in ("ing", "ers", "er", "ies", "es", "ed", "s", "e"):
+        if w.endswith(s) and len(w) - len(s) >= 3:
+            return w[:-len(s)]
+    return w
+
+
+def request_terms(text: str) -> list[str]:
+    """The words of a request that say what is wanted, stemmed."""
+    return [_stem(t) for t in dict.fromkeys(_WORD.findall((text or "").lower())) if len(t) > 1 and t not in _FILLER]
+
+
+def share_of(terms: Sequence[str], text: str) -> float:
+    """How many of `terms` appear in `text`, 0 to 1. `sendEmail` and `send_email` read the same."""
+    if not terms:
+        return 0.0
+    words = {_stem(w) for w in _WORD.findall(_CAMEL.sub(r"\1 \2", text or "").lower())}
+    return sum(1 for t in terms if any(
+        w == t or (len(t) >= 4 and w.startswith(t)) or (len(w) >= 4 and t.startswith(w)) for w in words)) / len(terms)
+
+
+def fit_boost(terms: Sequence[str], entry: dict, named: bool = False) -> float:
+    """`named`: the entry's own name holds the whole request, which is as strong as a tool named for it."""
+    tool = (entry.get("matchedTool") or {}).get("name") or ""
+    return 1.0 + TOOL_NAME_BOOST * (1.0 if named else share_of(terms, tool))
 
 
 def tool_leg_weight(strict: bool) -> float:

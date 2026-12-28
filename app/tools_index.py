@@ -294,13 +294,15 @@ def search_tools(conn, text: str, limit: int = 20) -> list[dict]:
     match = _fts_query(text)
     if not match:
         return []
+    from . import rank
+    _w = ", ".join(str(w) for w in rank.TOOL_FTS_WEIGHTS)
     try:
         # Rank first, then join: sorting tens of thousands of matches with their text attached took 10 s and more.
         rows = conn.execute(
-            """SELECT t.entry_key, t.name, t.title, t.description, t.input_schema,
+            f"""SELECT t.entry_key, t.name, t.title, t.description, t.input_schema,
                       e.display_name, e.url, e.identifier, e.live, e.pay_terms,
                       f.bm AS bm
-               FROM (SELECT rowid AS id, bm25(tools_fts, 8.0, 4.0, 2.0) AS bm FROM tools_fts
+               FROM (SELECT rowid AS id, bm25(tools_fts, {_w}) AS bm FROM tools_fts
                      WHERE tools_fts MATCH ? ORDER BY bm LIMIT ?) AS f
                JOIN tools t ON t.id = f.id
                JOIN entries e ON e.key = t.entry_key

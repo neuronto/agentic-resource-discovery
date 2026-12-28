@@ -12,6 +12,7 @@ from . import config, federation, payments, rank, store
 from .normalize import expand_type_filter, media_family, publisher_of
 
 _TOKEN = re.compile(r"[A-Za-z0-9_]+")
+_TOOL_W = ", ".join(str(w) for w in rank.TOOL_FTS_WEIGHTS)
 
 
 
@@ -68,9 +69,9 @@ def tool_keys(conn: sqlite3.Connection, text: str, limit: int,
     for match, strict in attempts:
         try:
             rows = conn.execute(
-                """SELECT f.entry_key AS entry_key, t.name AS name,
+                f"""SELECT f.entry_key AS entry_key, t.name AS name,
                           t.description AS description
-                   FROM (SELECT tool_id, entry_key, bm25(tools_fts) AS bm FROM tools_fts
+                   FROM (SELECT tool_id, entry_key, bm25(tools_fts, {_TOOL_W}) AS bm FROM tools_fts
                          WHERE tools_fts MATCH ? ORDER BY bm LIMIT ?) AS f
                    JOIN tools t ON t.id = f.tool_id
                    ORDER BY f.bm""",
@@ -585,14 +586,14 @@ async def _search(conn: sqlite3.Connection, text: str, flt: dict | None,
             e["matchedTool"] = td
 
     if mode in ("none", "referrals"):
-        local_fused = _fuse_local(local, tool_order, by_key, page_size, tool_w, name_order)
+        local_fused = _fuse_local(local, tool_order, by_key, page_size, tool_w, name_order, text)
         out = {"results": local_fused, "_federated": [], "_dense": None, "_pool": len(by_key)}
         if mode == "referrals":
             out["referrals"] = federation.referral_entries()
         return out
 
     # auto. The local answer first; the other legs only when they could change it.
-    local_fused = _fuse_local(local, tool_order, by_key, page_size, tool_w, name_order)
+    local_fused = _fuse_local(local, tool_order, by_key, page_size, tool_w, name_order, text)
     cov = query_match(text, local_fused)["coverage"] if local_fused else 0.0
     if cov >= rank.FEDERATE_BELOW_COVERAGE and budget_ms is None:
         return {"results": local_fused, "_federated": [], "_dense": None, "_pool": len(by_key),
@@ -712,7 +713,7 @@ async def _search(conn: sqlite3.Connection, text: str, flt: dict | None,
             leg_weights.append(rank.DENSE_LEG_WEIGHT)
 
     fused = rank.rrf(rankings, weights=leg_weights)
-    scored = rank.fuse_to_scores(fused)
+    scored = _fit_scores(fused, by_key, text, returned, name_order)
     results = []
     for k, s in sorted(scored.items(), key=lambda kv: -kv[1]):
         e = by_key.get(k)
@@ -760,10 +761,28 @@ def protect_lexical(page: list[dict], local: list[dict], by_key: dict[str, dict]
     return out
 
 
+def _fit_scores(fused: dict[str, float], by_key: dict[str, dict], text: str,
+                only: set[str] | None = None, named: list[str] | None = None) -> dict[str, int]:
+    """Fused scores times how well each entry's matched tool and own words fit the request (rank.fit_boost).
+
+    `only`: the keys our own legs returned. A candidate an additive leg brought gets no boost, so it
+    still cannot reorder what the local legs found.
+    """
+    base = rank.fuse_to_scores(fused)
+    terms = rank.request_terms(text)
+    if not base or not terms:
+        return base
+    names = set(named or [])
+    raw = {k: s * (rank.fit_boost(terms, by_key[k], k in names) if k in by_key and (only is None or k in only) else 1.0)
+           for k, s in base.items()}
+    top = max(raw.values())
+    return {k: max(1, int(round(100 * s / top))) for k, s in raw.items()}
+
+
 def _fuse_local(local: list[dict], tool_order: list[str],
                 by_key: dict[str, dict], page_size: int,
                 tool_w: float = rank.TOOL_LEG_WEIGHT,
-                name_order: list[str] | None = None) -> list[dict]:
+                name_order: list[str] | None = None, text: str = "") -> list[dict]:
     """Fuse the lexical and tool legs for the modes that do not federate.
 
     Same RRF and the same tool weight as `auto` uses, so the two paths agree
@@ -783,7 +802,7 @@ def _fuse_local(local: list[dict], tool_order: list[str],
         rankings.append(name_order)
         weights.append(rank.NAME_LEG_WEIGHT)
     fused = rank.rrf(rankings, weights=weights)
-    scored = rank.fuse_to_scores(fused)          # same call the auto path makes
+    scored = _fit_scores(fused, by_key, text, None, name_order)    # same call the auto path makes
     out = []
     for k, sc in sorted(scored.items(), key=lambda kv: -kv[1]):
         e = by_key.get(k)

@@ -699,7 +699,8 @@ def upsert_entry(conn: sqlite3.Connection, e: dict, source: str) -> str:
     """
     ident_raw = e.get("identifier") or e.get("@id") or e.get("url")
     ident = normalize_identifier(ident_raw) or ident_raw
-    url = e.get("url")
+    from .normalize import embedded_endpoint
+    url = e.get("url") or embedded_endpoint(e)
     if not ident and not url:
         return ""
     # Crawler and site-metadata files (llms.txt, sitemaps, ai.txt, feeds) are not agent
