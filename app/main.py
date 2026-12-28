@@ -1246,6 +1246,8 @@ ARD manifests and API catalogs per site: {B}/agent-readiness-index
 A registry indexes the resource descriptions publishers serve on their own
 domains and answers search queries over them. Publishers describe what they
 offer at /.well-known/ard.json. Neuronto is an ARD registry and a publisher.
+It is listed among the reference implementations in the specification's documentation:
+https://agenticresourcediscovery.org/ref_implementations/#neuronto
 
 ## Index
 

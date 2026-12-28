@@ -30,6 +30,8 @@ both well-known names and both link relations, follows nested catalogs, keeps th
 version of each identifier, and returns `trustManifests`. The specification's own
 conformance tool passes it as publisher and as registry with 0 errors and 0 warnings,
 strict JSON Schema validation included.
+It is listed among the [reference implementations](https://agenticresourcediscovery.org/ref_implementations/#neuronto)
+in the project's documentation.
 
 Since **30 October 2026** ARD is also three IETF Internet-Drafts in the DAWN effort
 (Discovery of Agents With Names), under the name **Agent Resource Discovery**. Same
