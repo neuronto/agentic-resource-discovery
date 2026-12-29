@@ -199,8 +199,36 @@ def _rollback(c) -> None:
 
 
 def _k(key: str) -> str:
-    """The stored key, tied to the rendering code that produced it."""
-    return f"{stamp()}:{key}"
+    """The stored key, tied to the rendering code that produced it.
+
+    A data value is not: it is stored once for every build. Looking for it under the last
+    three builds only lost it whenever several edits landed close together, and the next
+    visitor paid for the whole scan again."""
+    return f"data:{key}" if key in DATA_KEYS else f"{stamp()}:{key}"
+
+
+_first_guard = threading.Lock()
+_first: dict[str, threading.RLock] = {}
+
+
+def _first_build(key: str, ttl: int, build) -> str:
+    """Build something that does not exist yet, once however many requests want it.
+
+    Without this every request that arrived during a slow first build started the same
+    build beside it, and together they made it slower for all of them."""
+    with _first_guard:
+        lock = _first.setdefault(key, threading.RLock())
+    try:
+        with lock:
+            got = _lookup(key, ttl)
+            if got:
+                return got[1]
+            val = build()
+            _write(key, val)
+            return val
+    finally:
+        with _first_guard:
+            _first.pop(key, None)
 
 
 def _read(key: str):
@@ -426,9 +454,7 @@ def cached(key: str, ttl: int, build) -> str:
         return got[1]
     # Nothing at all: this is the only path that waits, and warm_pages() exists
     # so that a visitor is not the one who pays for it.
-    html_ = build()
-    _write(key, html_)
-    return html_
+    return _first_build(key, ttl, build)
 
 
 def claim_warm(holder: str, ttl: int = 300) -> bool:
@@ -490,9 +516,7 @@ def cached_value(key: str, ttl: int, build):
             return _json.loads(got[1])
         except Exception:
             pass
-    val = build()
-    _write(key, _json.dumps(val))
-    return val
+    return _json.loads(_first_build(key, ttl, lambda: _json.dumps(build())))
 
 
 def warm_value(key: str, ttl: int, build) -> bool:

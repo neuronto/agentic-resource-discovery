@@ -103,12 +103,36 @@ def test_warm_skips_fresh_and_builds_stale():
     check("warm rebuilds a page made stale by invalidate", R.warm("w", 600, lambda: "<p>w3</p>"))
     check("and the rebuilt page is what is served", R.cached("w", 600, lambda: "<p>w4</p>") == "<p>w3</p>")
 
+def test_a_data_value_survives_any_number_of_builds():
+    R._write("published-map", '{"a": 1}')
+    real, n = R.stamp, 0
+    try:
+        for n in range(6):
+            R.stamp = lambda n=n: f"build{n}"
+            R._cdb().execute("INSERT OR IGNORE INTO stamps(stamp, seen) VALUES(?, ?)", (f"build{n}", time.time() + n))
+        R._cdb().commit(); R._cache.clear()
+        got = R.cached_value("published-map", 21600, lambda: {"a": 2})
+    finally:
+        R.stamp = real
+    check("a value derived from the index alone is found after six deploys", got == {"a": 1})
+
+def test_a_missing_page_is_built_once_for_everyone():
+    import threading
+    calls, out = [], []
+    def build():
+        calls.append(1); time.sleep(0.3); return "<p>one</p>"
+    ts = [threading.Thread(target=lambda: out.append(R.cached("crowd", 600, build))) for _ in range(8)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    check("eight visitors to a page that does not exist yet cause one build", len(calls) == 1 and out == ["<p>one</p>"] * 8)
+
 if __name__ == "__main__":
+    test_a_missing_page_is_built_once_for_everyone()
     test_invalidate_serves_stale_and_rebuilds_behind()
     test_previous_build_copy_is_flagged()
     test_named_keys_are_removed()
     test_one_rebuild_claim_at_a_time()
     test_another_workers_invalidation_counts_here()
     test_warm_skips_fresh_and_builds_stale()
+    test_a_data_value_survives_any_number_of_builds()  # last: it leaves made-up builds behind
     print(f"  {PASS} passed, {FAIL} failed")
     raise SystemExit(1 if FAIL else 0)
