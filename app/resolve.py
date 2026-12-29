@@ -37,7 +37,6 @@ is what each returned" replaces "no".
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import socket
 import sqlite3
@@ -46,7 +45,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from . import config
+from . import netguard, config
 
 # Where a host tells the world about its MCP server. The server card is the
 # strongest signal: it names the endpoint URL outright in `remotes[].url`. The
@@ -90,9 +89,8 @@ def is_safe_target(host: str) -> bool:
     this function refused them, which turned a queued retry into a 400 and broke
     the guarantee that a submission is never lost.
 
-    This does not defeat DNS rebinding: the client resolves the name again when
-    it connects. Closing that means pinning the connection to the address
-    checked here, which is a larger change, noted in LESSONS.
+    This is the early, explained refusal. `netguard` applies the same rule where the
+    connection is opened, which covers redirects and DNS rebinding.
     """
     if not host:
         return False
@@ -103,15 +101,7 @@ def is_safe_target(host: str) -> bool:
     if not infos:
         return True
     for info in infos:
-        try:
-            ip = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            return False
-        if ip.is_multicast or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-            return False
-        if ip.is_private or ip.is_unspecified:
-            return False
-        if not ip.is_global:
+        if not netguard.is_public(info[4][0]):
             return False
     return True
 
@@ -124,10 +114,10 @@ def host_of(raw: str) -> str | None:
     if "://" not in s:
         s = "https://" + s
     try:
-        h = urllib.parse.urlparse(s).netloc.lower().split("@")[-1].split(":")[0]
+        h = urllib.parse.urlsplit(s).hostname or ""     # understands [::1]:80; a split on ":" did not
     except Exception:
         return None
-    return h.strip(".") or None
+    return h.lower().strip(".") or None
 
 
 def _path_of(raw: str) -> str:

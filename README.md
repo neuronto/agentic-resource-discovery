@@ -572,9 +572,9 @@ across public and internal resources in one query.
 curl -X POST https://neuronto.com/claim \
   -H 'content-type: application/json' -d '{"domain":"example.com"}'
 
-# 2. verify, which returns an API key
+# 2. verify with the claim_secret from step 1, which returns an API key
 curl -X POST https://neuronto.com/claim/verify \
-  -H 'content-type: application/json' -d '{"domain":"example.com"}'
+  -H 'content-type: application/json' -d '{"domain":"example.com","claim_secret":"..."}'
 
 # 3. register an internal service
 curl -X POST https://neuronto.com/private/entries \

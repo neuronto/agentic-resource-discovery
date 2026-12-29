@@ -160,20 +160,26 @@ def manifest_for(domain: str, entries: list[dict]) -> dict:
 # Domain ownership
 # ---------------------------------------------------------------------------
 
-def claim_token(domain: str) -> str:
-    """Deterministic per domain, so asking twice does not invalidate the record."""
-    seed = f"{domain.lower()}|neuronto-claim-v1"
-    return hashlib.sha256(seed.encode()).hexdigest()[:32]
+def new_claim_secret() -> str:
+    return secrets.token_urlsafe(24)
 
 
-async def verify_domain(domain: str) -> dict:
+def claim_token(domain: str, secret: str) -> str:
+    """The public half of a proof. The record stays readable in DNS for good, so it must not
+    be enough by itself: only whoever started this claim holds the secret it is made from.
+    Until 2026-12-30 it was derived from the domain alone, so anyone could collect a key for
+    a domain whose record was still published."""
+    return hashlib.sha256(f"{domain.lower()}|{secret}|neuronto-claim-v2".encode()).hexdigest()[:32]
+
+
+async def verify_domain(domain: str, secret: str) -> dict:
     """Look for the proof record over DNS-over-HTTPS.
 
     DoH rather than a resolver library: it needs no system resolver, no extra
     dependency, and it answers from a public resolver rather than from whatever
     this machine happens to cache.
     """
-    want = TXT_PREFIX + claim_token(domain)
+    want = TXT_PREFIX + claim_token(domain, secret)
     try:
         async with httpx.AsyncClient() as c:
             r = await c.get(DOH, params={"name": domain, "type": "TXT"},
@@ -187,13 +193,13 @@ async def verify_domain(domain: str) -> dict:
             "found": [x for x in recs if x.startswith(TXT_PREFIX)] or recs[:5]}
 
 
-def issue_key(conn, domain: str) -> str:
+def issue_key(conn, domain: str, secret: str) -> str:
     key = "nk_" + secrets.token_urlsafe(24)
     now = int(time.time())
     conn.execute("""INSERT INTO claims(domain,token,verified,verified_at,created)
                     VALUES(?,?,1,?,?)
                     ON CONFLICT(domain) DO UPDATE SET verified=1, verified_at=excluded.verified_at""",
-                 (domain.lower(), claim_token(domain), now, now))
+                 (domain.lower(), claim_token(domain, secret), now, now))
     conn.execute("INSERT INTO api_keys(key,domain,created) VALUES(?,?,?)",
                  (key, domain.lower(), now))
     conn.commit()

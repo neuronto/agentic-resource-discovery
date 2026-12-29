@@ -838,7 +838,11 @@ def t_claim_requires_dns_proof():
     assert s == 200, s
     val = ((d.get("record") or {}).get("value") or "")
     assert val.startswith("neuronto-site-verification="), d
-    s2, d2 = post("/claim/verify", {"domain": "example.com"})
+    s1, d1 = post("/claim", {"domain": "example.com"})
+    assert d1["record"]["value"] != val, "two claims share a record: a stranger could reuse the first"
+    s3, d3 = post("/claim/verify", {"domain": "example.com"})
+    assert s3 == 400 and d3["error"] == "claim_secret_required", (s3, d3)
+    s2, d2 = post("/claim/verify", {"domain": "example.com", "claim_secret": d["claim_secret"]})
     assert s2 >= 400 or not d2.get("verified"), "issued a key without proof"
     assert not d2.get("api_key"), "LEAK: key issued for an unproven domain"
 

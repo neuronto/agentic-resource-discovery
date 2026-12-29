@@ -1910,9 +1910,9 @@ def claim_howto(request: Request):
         "what": ("prove you control a domain and receive an API key scoped to it, "
                  "for registering private entries"),
         "steps": [
-            f'POST {B}/claim with {{"domain": "example.com"}}: returns a DNS TXT record',
+            f'POST {B}/claim with {{"domain": "example.com"}}: returns a DNS TXT record and a claim_secret',
             "publish that TXT record on the domain",
-            f"POST {B}/claim/verify with the same domain: returns the key, shown once",
+            f"POST {B}/claim/verify with the domain and the claim_secret: returns the key, shown once",
         ],
         "txt_prefix": publisher.TXT_PREFIX,
         "not_needed_for": (f"being listed or found. Submitting an endpoint "
@@ -1928,15 +1928,17 @@ def claim_start(body: dict) -> JSONResponse:
     if not host:
         return JSONResponse(status_code=400, content={
             "error": "invalid_request", "detail": "a hostname is required"})
-    tok = publisher.claim_token(host)
+    secret = publisher.new_claim_secret()
+    tok = publisher.claim_token(host, secret)
     events.emit("claim", a=host)
     return JSONResponse({
         "domain": host,
         "record": {"type": "TXT", "name": "@", "host": host,
                    "value": publisher.TXT_PREFIX + tok},
-        "then": f"POST {config.PUBLIC_BASE}/claim/verify with the same domain",
-        "note": ("the value is derived from your domain and never changes, so asking "
-                 "again does not invalidate a record you already published"),
+        "claim_secret": secret,
+        "then": f"POST {config.PUBLIC_BASE}/claim/verify with the same domain and this claim_secret",
+        "note": ("keep claim_secret until you have verified, and do not publish it. Each call to "
+                 "/claim starts a new claim with its own record"),
     })
 
 
@@ -1946,7 +1948,15 @@ async def claim_verify(body: dict) -> JSONResponse:
     if not host:
         return JSONResponse(status_code=400, content={
             "error": "invalid_request", "detail": "a hostname is required"})
-    res = await publisher.verify_domain(host)
+    secret = str((body or {}).get("claim_secret") or "").strip()
+    if not 20 <= len(secret) <= 100:
+        return JSONResponse(status_code=400, content={
+            "error": "claim_secret_required",
+            "detail": (f"send the claim_secret that POST {config.PUBLIC_BASE}/claim returned together "
+                       "with the TXT record. The record is public, so the secret is what shows that "
+                       "you are the one who started this claim. Lost it? Start again and publish the "
+                       "new record.")})
+    res = await publisher.verify_domain(host, secret)
     events.emit("claim_verified", a=host, ok=bool(res["verified"]))
     if not res["verified"]:
         return JSONResponse(status_code=403, content={
@@ -1956,7 +1966,7 @@ async def claim_verify(body: dict) -> JSONResponse:
                        "minutes to propagate; try again shortly."),
         })
     try:
-        key = await _index_write(lambda c: publisher.issue_key(c, host))
+        key = await _index_write(lambda c: publisher.issue_key(c, host, secret))
     except Exception as e:
         if not _busy(e):
             raise
@@ -2787,7 +2797,7 @@ async def _index_verified(url: str, res: dict, dry: bool = False) -> tuple[dict,
     a publisher named directly: same entry shape, same tools, same liveness
     mark. `dry` builds the entry and writes nothing.
     """
-    host = urllib.parse.urlparse(url).netloc.lower().split(":")[0]
+    host = urllib.parse.urlsplit(url).hostname or ""
     name = res.get("server_name") or host
     entry = {
         "identifier": f"urn:air:{host}:mcp:{re.sub(r'[^a-z0-9-]+', '-', name.lower())[:60]}",
