@@ -50,6 +50,24 @@ def test_invalidate_serves_stale_and_rebuilds_behind():
           wait_for(lambda: R.cached("page", 600, slow("three", calls)) == "<p>two</p>"))
     check("exactly one rebuild ran", calls.count("two") == 1 and "three" not in calls)
 
+def test_previous_build_copy_is_flagged():
+    import contextvars
+    def run():
+        calls = []
+        R.cached("flagged", 600, slow("old", calls))
+        first = R.previous_build.get()
+        c = R._cdb(); now = R.stamp()
+        c.execute("INSERT OR IGNORE INTO stamps(stamp,seen) VALUES('earlier',1)")
+        c.execute("UPDATE pages SET key='earlier:flagged' WHERE key=?", (now + ":flagged",)); c.commit()
+        R._cache.clear()
+        got = R.cached("flagged", 600, slow("new", calls))
+        return first, got, R.previous_build.get()
+    first, got, flagged = contextvars.copy_context().run(run)
+    check("a page of this build is not flagged", first is False)
+    check("the previous build's copy is served at once", got == "<p>old</p>")
+    check("and the request is flagged so no shared cache keeps it", flagged is True)
+    check("the flag does not leak into another request", R.previous_build.get() is False)
+
 def test_named_keys_are_removed():
     R.cached("pub-example.com", 600, lambda: "<p>old</p>")
     R.invalidate(["pub-example.com"])
@@ -87,6 +105,7 @@ def test_warm_skips_fresh_and_builds_stale():
 
 if __name__ == "__main__":
     test_invalidate_serves_stale_and_rebuilds_behind()
+    test_previous_build_copy_is_flagged()
     test_named_keys_are_removed()
     test_one_rebuild_claim_at_a_time()
     test_another_workers_invalidation_counts_here()

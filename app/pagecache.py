@@ -13,6 +13,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
 class _Lru:
@@ -400,6 +401,13 @@ def _lookup(key: str, ttl: int):
     return got or shared
 
 
+# Set once a request has been answered with the previous build's copy of a page.
+# The response layer reads it and marks that answer as not to be kept by a shared
+# cache: such a cache holds a page far longer than the seconds the rebuild takes,
+# so without this one deploy's page outlives the deploy by the cache's whole TTL.
+previous_build: ContextVar[bool] = ContextVar("pagecache_previous_build", default=False)
+
+
 def cached(key: str, ttl: int, build) -> str:
     """Serve a generated page, rebuilding behind the request when it is stale.
 
@@ -411,6 +419,8 @@ def cached(key: str, ttl: int, build) -> str:
     """
     got = _lookup(key, ttl)
     if got:
+        if got[0] <= 0:
+            previous_build.set(True)
         if not _fresh(got, ttl):
             _stale_rebuild(key, build)
         return got[1]
